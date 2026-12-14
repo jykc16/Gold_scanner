@@ -39,7 +39,8 @@ STATE_FILE = "state.json"
 def fetch_15m():
     r = requests.get(
         "https://api.twelvedata.com/time_series",
-        params={"symbol": SYMBOL, "interval": "15min", "outputsize": BARS_15M,
+        params={"symbol": SYMBOL, "interval": "15min",
+                "outputsize": 5000 if os.environ.get("DUMP_DATA") == "true" else BARS_15M,
                 "timezone": "UTC", "order": "ASC",
                 "apikey": os.environ["TWELVEDATA_API_KEY"]},
         timeout=30,
