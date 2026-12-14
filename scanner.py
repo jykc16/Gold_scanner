@@ -1,14 +1,14 @@
 """
 XAUUSD (Gold) 1H S/R + 15m double-tap scanner -> Telegram signals
 
-Step 1 (1H): find support/resistance levels from 1H swing highs/lows (your horizontal lines).
+Step 1 (1H): latest resistance = most recent 1H swing high, latest support = most recent 1H swing low.
 Step 2 (15m): at a 1H level, wait for 2 taps:
    SELL: R1 = first 15m swing high at the 1H resistance (often a wick spike above it)
          R2 = second, lower-or-equal 15m swing high that fails at the same level
-         Trigger = a bearish 15m candle closes below the R2 candle's low
+         Signal  = sent as soon as R2 is confirmed (2 candles after it) and price is below R2
    BUY:  S1 = first 15m swing low at the 1H support
          S2 = second, higher-or-equal 15m swing low that holds the same level
-         Trigger = a bullish 15m candle closes above the S2 candle's high
+         Signal  = sent as soon as S2 is confirmed (2 candles after it) and price is above S2
 Data: Twelve Data API (1 call per run; 1H is built from the 15m candles).
 """
 import os
@@ -19,7 +19,7 @@ from datetime import datetime, timezone, timedelta
 # ---------------- Settings (tune these) ----------------
 SYMBOL = "XAU/USD"
 BARS_15M = 1000          # ~10 trading days of 15m candles
-H1_SWING = 4             # 1H swing = higher/lower than 4 candles on each side
+H1_SWING = 3             # 1H swing = higher/lower than 3 candles on each side
 MIN_TOUCHES = 2          # a 1H line needs at least 2 swing touches to count
 M15_SWING = 2            # 15m swing = higher/lower than 2 candles on each side
 H1_LOOKBACK = 200        # 1H candles used to find levels (~8 days)
@@ -27,7 +27,7 @@ MERGE_DIST = 4.0         # $: 1H levels closer than this are merged into one lin
 LEVEL_TOL = 8.0          # $: a 15m swing within this distance "touches" the 1H level
 MAX_SPIKE = 25.0         # $: R1/S1 wick may poke past the level by up to this much
 TAP_WINDOW = 40          # 15m candles: R1 and R2 must both be within the last ~10 hours
-TRIGGER_WINDOW = 8       # 15m candles: trigger must come within 2 hours of R2/S2
+TRIGGER_WINDOW = 3       # 15m candles: signal sent within 45 min after R2/S2 is confirmed
 SL_BUFFER = 2.0          # $ beyond R1/S1 for the stop loss
 STATE_FILE = "state.json"
 
@@ -89,11 +89,12 @@ def merge_levels(prices):
 
 
 def h1_levels(h1):
+    """Latest 1H resistance = most recent 1H swing high; latest support = most recent swing low."""
     h1 = h1[-H1_LOOKBACK:]
     highs, lows = swings(h1, H1_SWING)
-    # highs and lows together: a line can be touched by both (old resistance becomes support)
-    lv = merge_levels([p for _, p in highs] + [p for _, p in lows])
-    return lv, lv
+    res = [round(highs[-1][1], 2)] if highs else []
+    sup = [round(lows[-1][1], 2)] if lows else []
+    return res, sup
 
 
 # ---------------- Step 2: 15m double tap ----------------
@@ -112,10 +113,9 @@ def find_sell(m15, res_levels, sup_levels):
                 if any(m15[k]["close"] > r1 for k in range(i1, last + 1)):
                     continue
                 t = m15[last]
-                if not (i2 + M15_SWING <= last <= i2 + TRIGGER_WINDOW):
+                if not (i2 + M15_SWING <= last <= i2 + M15_SWING + TRIGGER_WINDOW):
                     continue
-                already = any(m15[k]["close"] < m15[i2]["low"] for k in range(i2 + 1, last))
-                if not already and t["close"] < t["open"] and t["close"] < m15[i2]["low"]:
+                if t["close"] < r2:
                     entry, sl = t["close"], r1 + SL_BUFFER
                     risk = sl - entry
                     below = [s for s in sup_levels if s <= entry - risk]  # at least 1R away
@@ -140,10 +140,9 @@ def find_buy(m15, res_levels, sup_levels):
                 if any(m15[k]["close"] < s1 for k in range(i1, last + 1)):
                     continue
                 t = m15[last]
-                if not (i2 + M15_SWING <= last <= i2 + TRIGGER_WINDOW):
+                if not (i2 + M15_SWING <= last <= i2 + M15_SWING + TRIGGER_WINDOW):
                     continue
-                already = any(m15[k]["close"] > m15[i2]["high"] for k in range(i2 + 1, last))
-                if not already and t["close"] > t["open"] and t["close"] > m15[i2]["high"]:
+                if t["close"] > s2:
                     entry, sl = t["close"], s1 - SL_BUFFER
                     risk = entry - sl
                     above = [r for r in res_levels if r >= entry + risk]  # at least 1R away
@@ -159,12 +158,7 @@ def scan(bars):
     m15 = [b for b in bars if (now - b["time"]).total_seconds() >= 15 * 60]  # closed candles only
     h1 = [b for b in to_1h(m15) if b["time"] + timedelta(hours=1) <= now]      # closed 1H only
     res, sup = h1_levels(h1)
-    # resistance = levels above price, support = levels below (a broken level flips role)
-    price = m15[-1]["close"]
-    all_lv = sorted(set(res + sup))
-    res_lv = [l for l in all_lv if l >= price - LEVEL_TOL]
-    sup_lv = [l for l in all_lv if l <= price + LEVEL_TOL]
-    return find_sell(m15, res_lv, sup_lv) or find_buy(m15, res_lv, sup_lv)
+    return find_sell(m15, res, sup) or find_buy(m15, res, sup)
 
 
 # ---------------- Telegram + state ----------------
@@ -191,7 +185,11 @@ def load_state():
 
 def format_msg(s):
     risk = abs(s["entry"] - s["sl"])
+    # TP1 = nearer target, TP2 = farther target
+    t1, t2 = sorted([s["tp1"], s["tp2"]], key=lambda x: abs(x - s["entry"]))
+    s = dict(s, tp1=t1, tp2=t2)
     rr1 = abs(s["tp1"] - s["entry"]) / risk if risk else 0
+    rr2 = abs(s["tp2"] - s["entry"]) / risk if risk else 0
     n1, p1, t1 = s["tap1"]
     n2, p2, t2 = s["tap2"]
     kind = "Resistance" if s["side"].startswith("SELL") else "Support"
@@ -203,7 +201,7 @@ def format_msg(s):
         f"Entry: <b>{s['entry']:.2f}</b>  (candle close {myt(s['bar'])} MYT)\n"
         f"SL: {s['sl']:.2f}\n"
         f"TP1: {s['tp1']:.2f}  | RR {rr1:.1f}\n"
-        f"TP2: {s['tp2']:.2f}  | RR 2.0\n"
+        f"TP2: {s['tp2']:.2f}  | RR {rr2:.1f}\n"
         f"<i>Price feed: Twelve Data (may differ ~$1–2 from your broker) · not financial advice</i>"
     )
 
