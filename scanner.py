@@ -4,10 +4,10 @@ XAUUSD (Gold) scanner -> Telegram signals (setup from the Buy/Sell videos)
 Step 1 (1H): FRESH lines only = open/close of big 1H momentum candles (last 5 days) that no
          later 1H candle has closed clearly through. Price below -> resistance, above -> support.
 Step 2 (15m): two wick rejections at that line:
-   SELL: R1 & R2 = rejection candles: upper wick >= 35% of the candle, poking ABOVE the line,
+   SELL: R1 & R2 = rejection candles: visible upper wick (>= 10% of the candle), poking ABOVE the line,
          body staying at/below it.
          Signal = as soon as the R2 candle closes (entry = its close).
-   BUY:  S1 & S2 = rejection candles: lower wick >= 35% of the candle, poking BELOW the line,
+   BUY:  S1 & S2 = rejection candles: visible lower wick (>= 10% of the candle), poking BELOW the line,
          body staying at/above it.
          Signal = as soon as the S2 candle closes (entry = its close).
    SL = a 15m candle CLOSES outside the box (above R-wicks / below S-wicks). TP1 100 pips ($10), TP2 200 pips ($20).
@@ -33,7 +33,7 @@ H1_LOOKBACK = 200        # 1H candles used to find levels (~8 days)
 LEVEL_TOL = 8.0          # $: R/S candle BODY may close at most this far past the 1H line
 MAX_SPIKE = 40.0         # $: R/S wick may poke past the 1H line by up to this much
 TAP_HOURS = 6            # R1/R2 (S1/S2) must both be within the last 6 hours
-MIN_WICK = 0.35          # rejection: R wick (top) / S wick (bottom) must be >= 35% of the candle range
+MIN_WICK = 0.10          # rejection: any visible wick through the line (>= 10% of the candle range) counts
 PIP = 0.10               # gold: 1 pip = $0.10
 TP1_PIPS = 100           # target 1 = 100 pips ($10)
 TP2_PIPS = 200           # target 2 = 200 pips ($20)
