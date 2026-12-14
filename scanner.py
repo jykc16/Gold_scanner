@@ -1,8 +1,8 @@
 """
 XAUUSD (Gold) scanner -> Telegram signals (setup from the Buy/Sell videos)
 
-Step 1 (1H): latest line drawn at candle BODIES:
-         resistance = latest 1H body swing high, support = latest 1H body swing low.
+Step 1 (1H): FRESH lines only = open/close of big 1H momentum candles (last 5 days) that no
+         later 1H candle has closed clearly through. Price below -> resistance, above -> support.
 Step 2 (15m): two wick rejections at that line:
    SELL: R1 & R2 = rejection candles: upper wick >= 35% of the candle, poking ABOVE the line,
          body staying at/below it.
@@ -22,12 +22,17 @@ from datetime import datetime, timezone, timedelta
 # ---------------- Settings (tune these) ----------------
 SYMBOL = "XAU/USD"
 BARS_15M = 1000          # ~10 trading days of 15m candles
+LEVEL_DAYS = 5           # 1H lines from the last 5 days
+BIG_BODY_MULT = 1.75     # "big" 1H candle = body at least 1.75x the median 1H body
+BIG_BODY_MIN = 8.0       # ...and at least $8
+MERGE_DIST = 2.0         # lines closer than $2 count as one line
+APPROACH_BARS = 0        # SELL: price must rally UP into the line (close 4 candles before R1 below the line); BUY mirrored
 H1_SWING = 3             # 1H swing = higher/lower than 3 candles on each side
 M15_SWING = 1            # 15m swing = higher/lower than 1 candle on each side
 H1_LOOKBACK = 200        # 1H candles used to find levels (~8 days)
 LEVEL_TOL = 8.0          # $: R/S candle BODY may close at most this far past the 1H line
 MAX_SPIKE = 40.0         # $: R/S wick may poke past the 1H line by up to this much
-TAP_WINDOW = 24          # 15m candles: R1 and R2 must both be within the last 6 hours
+TAP_HOURS = 6            # R1/R2 (S1/S2) must both be within the last 6 hours
 MIN_WICK = 0.35          # rejection: R wick (top) / S wick (bottom) must be >= 35% of the candle range
 PIP = 0.10               # gold: 1 pip = $0.10
 TP1_PIPS = 100           # target 1 = 100 pips ($10)
@@ -103,12 +108,30 @@ def swings(bars, n, hi=lambda b: b["high"], lo=lambda b: b["low"]):
 
 
 def h1_levels(h1):
-    """Step 1: latest 1H line, drawn at candle BODIES (open/close), not wicks.
-    Resistance = latest 1H body swing high, support = latest 1H body swing low."""
-    h1 = h1[-H1_LOOKBACK:]
-    highs, lows = swings(h1, H1_SWING, hi=body_hi, lo=body_lo)
-    res = round(highs[-1][1], 2) if highs else None
-    sup = round(lows[-1][1], 2) if lows else None
+    """Step 1: 1H lines = OPEN and CLOSE of big 1H momentum candles in the last LEVEL_DAYS days
+    (where the trader draws the line). Only FRESH lines: no later 1H candle has closed clearly
+    through it. Price below a line -> resistance (SELL); price above -> support (BUY)."""
+    h1 = h1[-int(LEVEL_DAYS) * 24:]
+    if not h1:
+        return [], []
+    bodies = sorted(abs(b["close"] - b["open"]) for b in h1)
+    median_body = bodies[len(bodies) // 2]
+    res, sup = [], []
+    for k in range(len(h1) - 1, -1, -1):                         # newest big candle first
+        b = h1[k]
+        if abs(b["close"] - b["open"]) < max(BIG_BODY_MULT * median_body, BIG_BODY_MIN):
+            continue
+        for p in (b["open"], b["close"]):
+            later = [x["close"] for x in h1[k + 1:]]
+            if not later:
+                continue
+            above = any(c > p + LEVEL_TOL for c in later)
+            below = any(c < p - LEVEL_TOL for c in later)
+            if above and below:
+                continue                                         # crossed -> used up
+            target = sup if above else res
+            if all(abs(p - q) > MERGE_DIST for q in res + sup):
+                target.append(round(p, 2))
     return res, sup
 
 
@@ -124,7 +147,7 @@ def find_sell(m15, level):
     if m15[last]["high"] >= m15[last - 1]["high"]:
         highs.append((last, m15[last]["high"]))
     taps = [(i, p) for i, p in highs
-            if i >= last - TAP_WINDOW
+            if m15[i]["time"] >= m15[last]["time"] - timedelta(hours=TAP_HOURS)
             and level < p <= level + MAX_SPIKE                # wick above the line
             and body_hi(m15[i]) <= level + LEVEL_TOL          # body rejected at the line
             and upper_wick_ok(m15[i])]                         # clear rejection wick on top
@@ -136,6 +159,8 @@ def find_sell(m15, level):
                 continue                                       # closed above the box -> setup failed
             if i2 - i1 < 2:
                 continue                                       # R1 and R2 need a pullback between them
+            if APPROACH_BARS and (i1 - APPROACH_BARS < 0 or m15[i1 - APPROACH_BARS]["close"] >= level):
+                continue                                       # price must come up into the line
             if not (i2 <= last <= i2 + M15_SWING):
                 continue                                       # signal as soon as R2 has formed
             t = m15[last]
@@ -158,7 +183,7 @@ def find_buy(m15, level):
     if m15[last]["low"] <= m15[last - 1]["low"]:
         lows.append((last, m15[last]["low"]))
     taps = [(i, p) for i, p in lows
-            if i >= last - TAP_WINDOW
+            if m15[i]["time"] >= m15[last]["time"] - timedelta(hours=TAP_HOURS)
             and level - MAX_SPIKE <= p < level
             and body_lo(m15[i]) >= level - LEVEL_TOL
             and lower_wick_ok(m15[i])]                         # clear rejection wick at the bottom
@@ -170,6 +195,8 @@ def find_buy(m15, level):
                 continue                                       # closed below the box -> setup failed
             if i2 - i1 < 2:
                 continue                                       # S1 and S2 need a pullback between them
+            if APPROACH_BARS and (i1 - APPROACH_BARS < 0 or m15[i1 - APPROACH_BARS]["close"] <= level):
+                continue                                       # price must come down into the line
             if not (i2 <= last <= i2 + M15_SWING):
                 continue                                       # signal as soon as S2 has formed
             t = m15[last]
@@ -187,7 +214,15 @@ def scan(bars):
     m15 = [b for b in bars if (now - b["time"]).total_seconds() >= 15 * 60]  # closed candles only
     h1 = [b for b in to_1h(m15) if b["time"] + timedelta(hours=1) <= now]      # closed 1H only
     res, sup = h1_levels(h1)
-    return find_sell(m15, res) or find_buy(m15, sup)
+    for level in res:
+        s = find_sell(m15, level)
+        if s:
+            return s
+    for level in sup:
+        s = find_buy(m15, level)
+        if s:
+            return s
+    return None
 
 
 # ---------------- Telegram + state ----------------
@@ -221,7 +256,7 @@ def format_msg(s):
     kind = "Resistance" if s["side"].startswith("SELL") else "Support"
     return (
         f"<b>XAUUSD {s['side']}</b>\n"
-        f"1H {kind}: <b>{s['level']:.2f}</b>\n"
+        f"Fresh 1H {kind}: <b>{s['level']:.2f}</b>\n"
         f"15m {n1}: {p1:.2f} ({myt(t1)})\n"
         f"15m {n2}: {p2:.2f} ({myt(t2)})\n"
         f"Rejection zone: {s['zone'][0]:.2f} – {s['zone'][1]:.2f}\n\n"
@@ -288,11 +323,9 @@ def draw_chart(m15, sig, path="signal.png"):
     return path
 
 
-def follow_trade(m15, state):
-    """Check the open signal: SL = 15m close outside the box, TP1/TP2 = price touched."""
-    t = state.get("active")
-    if not t:
-        return
+def follow_one(m15, state, t):
+    """Check one open signal: SL = 15m close outside the box, TP1/TP2 = price touched.
+    Returns True when the trade is finished."""
     sell = t["side"] == "SELL"
     since = datetime.fromisoformat(t["bar"])
     result = None
@@ -319,7 +352,14 @@ def follow_trade(m15, state):
         for e in state.get("log", []):
             if e["opened"] == t["opened"] and e["side"] == t["side"]:
                 e["result"] = result
-        state.pop("active")
+        return True
+    return False
+
+
+def follow_trade(m15, state):
+    if "active" in state:                                       # old single-trade format
+        state.setdefault("actives", []).append(state.pop("active"))
+    state["actives"] = [t for t in state.get("actives", []) if not follow_one(m15, state, t)]
 
 
 def daily_summary(state, now):
@@ -360,17 +400,18 @@ def run(state):
     if sig:
         key = f"{sig['side']}|{sig['level']:.2f}"          # one signal per 1H line
         sent = state.get("sent", [])
-        if key not in sent:
+        r2key = f"R2|{sig['tap2'][2].isoformat()}"
+        if key not in sent and r2key not in sent:
             msg = format_msg(sig)
             try:
                 send_photo(draw_chart(m15, sig), msg)
             except Exception as e:                          # chart failed -> still send the text
                 print("chart failed:", e)
                 send_telegram(msg)
-            state["sent"] = (sent + [key])[-30:]
+            state["sent"] = (sent + [key, r2key])[-60:]
             side = sig["side"].split()[0]
-            state["active"] = dict(side=side, sl=sig["sl"], tp1=sig["tp1"], tp2=sig["tp2"],
-                                   bar=sig["bar"].isoformat(), opened=sig["bar"].isoformat())
+            state.setdefault("actives", []).append(dict(side=side, sl=sig["sl"], tp1=sig["tp1"], tp2=sig["tp2"],
+                                   bar=sig["bar"].isoformat(), opened=sig["bar"].isoformat()))
             state["log"] = (state.get("log", []) + [dict(side=side, entry=sig["entry"],
                                                           opened=sig["bar"].isoformat())])[-50:]
             print("Signal sent:\n" + msg)
