@@ -4,7 +4,8 @@ XAUUSD (Gold) scanner -> Telegram signals (setup from the Buy/Sell videos)
 Step 1 (1H): FRESH lines only = open/close of big 1H momentum candles (last 5 days) that no
          later 1H candle has closed clearly through. Last 1H close below the line -> resistance,
          above -> support. No signals in the Monday-open gap hour.
-Step 2 (15m): two wick rejections at that line:
+Step 1b (1H): vertical line = the 1H candle where price ARRIVES at the line.
+Step 2 (15m): two wick rejections at that line, AFTER the vertical line:
    SELL: R1 & R2 = rejection candles: visible upper wick (>= 10% of the candle), poking ABOVE the line,
          body staying at/below it.
          Signal = as soon as the R2 candle closes (entry = its close).
@@ -42,6 +43,7 @@ MIN_RISK = 8.0           # only "big box" setups: entry-to-stop risk must be mor
 TP_RR = 1.0              # take profit at 1x the risk (1:1)
 REVERSAL_ONLY = True     # only trades AGAINST the 1H trend (EMA50): SELL after a rally, BUY after a drop
 EMA_LEN = 50
+ARRIVAL_TOL = 2.0        # 1H candle "arrives" at the line when it gets within $2 of it
 STATE_FILE = "state.json"
 ON_SIGNAL = None         # optional hook (MT5 auto-trading): called with each NEW signal
 
@@ -146,6 +148,22 @@ def h1_levels(h1):
     return res, sup
 
 
+def arrival_time(m15, level, sell):
+    """The white VERTICAL line: open time of the 1H candle where price ARRIVED at the 1H line
+    (first 1H candle of the current visit that touches it; the previous 1H candle did not)."""
+    h = to_1h(m15)                      # includes the current (still forming) hour
+    touch = (lambda b: b["high"] >= level - ARRIVAL_TOL) if sell else (lambda b: b["low"] <= level + ARRIVAL_TOL)
+    k = len(h) - 1
+    if k < 0:
+        return None
+    # walk back over the current visit
+    while k >= 1 and not touch(h[k]):
+        k -= 1
+    while k >= 1 and touch(h[k - 1]):
+        k -= 1
+    return h[k]["time"] if h and touch(h[k]) else None
+
+
 # ---------------- Step 2: 15m double tap (wick rejection) ----------------
 def find_sell(m15, level):
     """R1 & R2 = 15m wicks that poke ABOVE the 1H resistance while the candle body
@@ -157,8 +175,12 @@ def find_sell(m15, level):
     # the latest candle can be R2 itself (wick above the line, red close back below it)
     if m15[last]["high"] >= m15[last - 1]["high"]:
         highs.append((last, m15[last]["high"]))
+    arrived = arrival_time(m15, level, sell=True)          # white vertical line
+    if arrived is None:
+        return None
     taps = [(i, p) for i, p in highs
             if m15[i]["time"] >= m15[last]["time"] - timedelta(hours=TAP_HOURS)
+            and m15[i]["time"] >= arrived                       # only after the vertical line
             and level < p <= level + MAX_SPIKE                # wick above the line
             and body_hi(m15[i]) <= level + LEVEL_TOL          # body rejected at the line
             and upper_wick_ok(m15[i])]                         # clear rejection wick on top
@@ -193,8 +215,12 @@ def find_buy(m15, level):
     _, lows = swings(m15, M15_SWING)
     if m15[last]["low"] <= m15[last - 1]["low"]:
         lows.append((last, m15[last]["low"]))
+    arrived = arrival_time(m15, level, sell=False)         # white vertical line
+    if arrived is None:
+        return None
     taps = [(i, p) for i, p in lows
             if m15[i]["time"] >= m15[last]["time"] - timedelta(hours=TAP_HOURS)
+            and m15[i]["time"] >= arrived                       # only after the vertical line
             and level - MAX_SPIKE <= p < level
             and body_lo(m15[i]) >= level - LEVEL_TOL
             and lower_wick_ok(m15[i])]                         # clear rejection wick at the bottom
