@@ -246,6 +246,14 @@ def main():
     bars = fetch_15m()
     now = datetime.now(timezone.utc)
     m15 = [b for b in bars if (now - b["time"]).total_seconds() >= 15 * 60]
+    if os.environ.get("DUMP_DATA") == "true":
+        print("CSV_START")
+        for b in bars:
+            print(f"{b['time'].isoformat()},{b['open']},{b['high']},{b['low']},{b['close']}")
+        print("CSV_END")
+        return
+    h1c = [b for b in to_1h(m15) if b["time"] + timedelta(hours=1) <= now]
+    print("1H lines now: resistance=%s support=%s" % h1_levels(h1c))
     state = load_state()
     follow_trade(m15, state)
 
