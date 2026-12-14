@@ -173,9 +173,12 @@ def myt(t):
 
 
 def send_telegram(text):
-    requests.post(f"https://api.telegram.org/bot{os.environ['TELEGRAM_BOT_TOKEN']}/sendMessage",
-                  data={"chat_id": os.environ["TELEGRAM_CHAT_ID"], "text": text,
-                        "parse_mode": "HTML"}, timeout=30)
+    r = requests.post(f"https://api.telegram.org/bot{os.environ['TELEGRAM_BOT_TOKEN']}/sendMessage",
+                      data={"chat_id": os.environ["TELEGRAM_CHAT_ID"], "text": text,
+                            "parse_mode": "HTML"}, timeout=30)
+    if not r.json().get("ok"):
+        # makes the GitHub run fail (red) so a wrong token / chat ID is visible
+        raise RuntimeError(f"Telegram error: {r.text}")
 
 
 def load_state():
@@ -206,6 +209,12 @@ def format_msg(s):
 
 
 def main():
+    if os.environ.get("TEST_MESSAGE") == "true":
+        bars = fetch_15m()
+        send_telegram(f"✅ <b>Gold bot connected</b>\nLatest XAUUSD 15m close: {bars[-1]['close']:.2f}\n"
+                      f"Scanner is running. You'll get a message here when a setup appears.")
+        print("Test message sent.")
+        return
     sig = scan(fetch_15m())
     if not sig:
         print("No signal.")
