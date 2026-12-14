@@ -4,9 +4,11 @@ XAUUSD (Gold) scanner -> Telegram signals (setup from the Buy/Sell videos)
 Step 1 (1H): latest line drawn at candle BODIES:
          resistance = latest 1H body swing high, support = latest 1H body swing low.
 Step 2 (15m): two wick rejections at that line:
-   SELL: R1 & R2 = wicks poking ABOVE the line, bodies staying at/below it.
+   SELL: R1 & R2 = rejection candles: upper wick >= 35% of the candle, poking ABOVE the line,
+         body staying at/below it.
          Signal = as soon as the R2 candle closes (entry = its close).
-   BUY:  S1 & S2 = wicks poking BELOW the line, bodies staying at/above it.
+   BUY:  S1 & S2 = rejection candles: lower wick >= 35% of the candle, poking BELOW the line,
+         body staying at/above it.
          Signal = as soon as the S2 candle closes (entry = its close).
    SL = a 15m candle CLOSES outside the box (above R-wicks / below S-wicks). TP1 100 pips ($10), TP2 200 pips ($20).
    After a signal the bot follows the trade and alerts SL / TP1 / TP2.
@@ -26,6 +28,7 @@ H1_LOOKBACK = 200        # 1H candles used to find levels (~8 days)
 LEVEL_TOL = 8.0          # $: R/S candle BODY may close at most this far past the 1H line
 MAX_SPIKE = 40.0         # $: R/S wick may poke past the 1H line by up to this much
 TAP_WINDOW = 24          # 15m candles: R1 and R2 must both be within the last 6 hours
+MIN_WICK = 0.35          # rejection: R wick (top) / S wick (bottom) must be >= 35% of the candle range
 PIP = 0.10               # gold: 1 pip = $0.10
 TP1_PIPS = 100           # target 1 = 100 pips ($10)
 TP2_PIPS = 200           # target 2 = 200 pips ($20)
@@ -81,6 +84,9 @@ def to_1h(bars):
 # ---------------- Swings & levels ----------------
 def body_hi(b): return max(b["open"], b["close"])
 def body_lo(b): return min(b["open"], b["close"])
+def rng(b): return max(b["high"] - b["low"], 0.01)
+def upper_wick_ok(b): return (b["high"] - body_hi(b)) / rng(b) >= MIN_WICK
+def lower_wick_ok(b): return (body_lo(b) - b["low"]) / rng(b) >= MIN_WICK
 
 
 def swings(bars, n, hi=lambda b: b["high"], lo=lambda b: b["low"]):
@@ -119,7 +125,8 @@ def find_sell(m15, level):
     taps = [(i, p) for i, p in highs
             if i >= last - TAP_WINDOW
             and level < p <= level + MAX_SPIKE                # wick above the line
-            and body_hi(m15[i]) <= level + LEVEL_TOL]         # body rejected at the line
+            and body_hi(m15[i]) <= level + LEVEL_TOL          # body rejected at the line
+            and upper_wick_ok(m15[i])]                         # clear rejection wick on top
     for a in range(len(taps)):
         for b in range(a + 1, len(taps)):
             (i1, r1), (i2, r2) = taps[a], taps[b]
@@ -152,7 +159,8 @@ def find_buy(m15, level):
     taps = [(i, p) for i, p in lows
             if i >= last - TAP_WINDOW
             and level - MAX_SPIKE <= p < level
-            and body_lo(m15[i]) >= level - LEVEL_TOL]
+            and body_lo(m15[i]) >= level - LEVEL_TOL
+            and lower_wick_ok(m15[i])]                         # clear rejection wick at the bottom
     for a in range(len(taps)):
         for b in range(a + 1, len(taps)):
             (i1, s1), (i2, s2) = taps[a], taps[b]
