@@ -47,13 +47,20 @@ jobs:
         run: |
           git config user.name "gold-bot"
           git config user.email "gold-bot@users.noreply.github.com"
+          sync() {
+            # always use the LATEST saved state (and code) - a queued run may have started from an old copy
+            git pull -q --rebase origin main || echo "pull failed (will retry next check)"
+          }
           save_state() {
             git add state.json 2>/dev/null || true
             if ! git diff --cached --quiet; then
               git commit -qm "update state"
-              git pull -q --rebase && git push -q || echo "state push failed (will retry next check)"
+            fi
+            if [ -n "$(git log origin/main..HEAD --oneline 2>/dev/null)" ]; then
+              git pull -q --rebase origin main && git push -q || echo "state push failed (will retry next check)"
             fi
           }
+          sync
           if [ "$LOOP" != "true" ]; then
             rc=0; python scanner.py || rc=$?
             save_state
@@ -62,6 +69,7 @@ jobs:
           end=$(( $(date +%s) + 345*60 ))
           while true; do
             echo "== check at $(date -u +%H:%M) UTC"
+            sync
             python scanner.py || echo "scanner error (will retry next candle)"
             save_state
             now=$(date +%s)
