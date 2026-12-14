@@ -8,7 +8,7 @@ Step 2 (15m): two wick rejections at that line:
          Signal = first red 15m candle closing back below the line (from R2 on).
    BUY:  S1 & S2 = wicks poking BELOW the line, bodies staying at/above it.
          Signal = first green 15m candle closing back above the line (from S2 on).
-   SL = a 15m candle CLOSES outside the box (above R-wicks / below S-wicks). TP1 0.5%, TP2 0.9%.
+   SL = a 15m candle CLOSES outside the box (above R-wicks / below S-wicks). TP1 100 pips ($10), TP2 200 pips ($20).
    After a signal the bot follows the trade and alerts SL / TP1 / TP2.
 Data: Twelve Data API (1 call per check; 1H is built from the 15m candles; weekend filler candles removed).
 """
@@ -26,8 +26,9 @@ H1_LOOKBACK = 200        # 1H candles used to find levels (~8 days)
 LEVEL_TOL = 8.0          # $: R/S candle BODY may close at most this far past the 1H line
 MAX_SPIKE = 40.0         # $: R/S wick may poke past the 1H line by up to this much
 TAP_WINDOW = 24          # 15m candles: R1 and R2 must both be within the last 6 hours
-TP1_PCT = 0.5            # % target 1 (from the videos: ~0.5%)
-TP2_PCT = 0.9            # % target 2 (from the videos: ~0.9%)
+PIP = 0.10               # gold: 1 pip = $0.10
+TP1_PIPS = 100           # target 1 = 100 pips ($10)
+TP2_PIPS = 200           # target 2 = 200 pips ($20)
 TRIGGER_WINDOW = 8       # 15m candles: confirmation candle must come within 2h of R2/S2
 STATE_FILE = "state.json"
 
@@ -136,8 +137,8 @@ def find_sell(m15, level):
                 entry = t["close"]
                 return dict(side="SELL 🔴", level=level, tap1=("R1", r1, m15[i1]["time"]),
                             tap2=("R2", r2, m15[i2]["time"]), zone=(level, top), entry=entry,
-                            sl=top, tp1=entry * (1 - TP1_PCT / 100),
-                            tp2=entry * (1 - TP2_PCT / 100), bar=t["time"])
+                            sl=top, tp1=entry - TP1_PIPS * PIP,
+                            tp2=entry - TP2_PIPS * PIP, bar=t["time"])
     return None
 
 
@@ -170,8 +171,8 @@ def find_buy(m15, level):
                 entry = t["close"]
                 return dict(side="BUY 🟢", level=level, tap1=("S1", s1, m15[i1]["time"]),
                             tap2=("S2", s2, m15[i2]["time"]), zone=(bottom, level), entry=entry,
-                            sl=bottom, tp1=entry * (1 + TP1_PCT / 100),
-                            tp2=entry * (1 + TP2_PCT / 100), bar=t["time"])
+                            sl=bottom, tp1=entry + TP1_PIPS * PIP,
+                            tp2=entry + TP2_PIPS * PIP, bar=t["time"])
     return None
 
 
@@ -220,8 +221,8 @@ def format_msg(s):
         f"Rejection zone: {s['zone'][0]:.2f} – {s['zone'][1]:.2f}\n\n"
         f"Entry: <b>{s['entry']:.2f}</b>  (candle close {myt(s['bar'])} MYT)\n"
         f"SL: 15m candle CLOSES {'above' if s['side'].startswith('SELL') else 'below'} {s['sl']:.2f}\n"
-        f"TP1 ({TP1_PCT}%): {s['tp1']:.2f}  | RR {rr1:.1f}\n"
-        f"TP2 ({TP2_PCT}%): {s['tp2']:.2f}  | RR {rr2:.1f}\n"
+        f"TP1 ({TP1_PIPS} pips): {s['tp1']:.2f}  | RR {rr1:.1f}\n"
+        f"TP2 ({TP2_PIPS} pips): {s['tp2']:.2f}  | RR {rr2:.1f}\n"
         f"<i>Price feed: Twelve Data (may differ ~$1–2 from your broker) · not financial advice</i>"
     )
 
