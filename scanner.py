@@ -6,10 +6,10 @@ Step 1 (1H): FRESH lines only = open/close of big 1H momentum candles (last 5 da
          above -> support. No signals in the Monday-open gap hour.
 Step 1b (1H): vertical line = the 1H candle where price ARRIVES at the line.
 Step 2 (15m): two wick rejections at that line, AFTER the vertical line:
-   SELL: R1 & R2 = rejection candles: visible upper wick (>= 10% of the candle), poking ABOVE the line,
+   SELL: R1 & R2 = rejection candles (R2 must be a LOWER high than R1): visible upper wick (>= 10% of the candle), poking ABOVE the line,
          body staying at/below it.
          Signal = as soon as the R2 candle closes (entry = its close).
-   BUY:  S1 & S2 = rejection candles: visible lower wick (>= 10% of the candle), poking BELOW the line,
+   BUY:  S1 & S2 = rejection candles (S2 must be a HIGHER low than S1): visible lower wick (>= 10% of the candle), poking BELOW the line,
          body staying at/above it.
          Signal = as soon as the S2 candle closes (entry = its close).
    Filters: reversal only (against 1H EMA50 trend) and big box (risk > $8).
@@ -43,6 +43,7 @@ MIN_RISK = 8.0           # only "big box" setups: entry-to-stop risk must be mor
 TP_RR = 1.0              # take profit at 1x the risk (1:1)
 REVERSAL_ONLY = True     # only trades AGAINST the 1H trend (EMA50): SELL after a rally, BUY after a drop
 EMA_LEN = 50
+HIGHER_TOL = 0.0         # R2 <= R1 (lower high) / S2 >= S1 (higher low)
 ARRIVAL_TOL = 2.0        # 1H candle "arrives" at the line when it gets within $2 of it
 STATE_FILE = "state.json"
 ON_SIGNAL = None         # optional hook (MT5 auto-trading): called with each NEW signal
@@ -187,6 +188,8 @@ def find_sell(m15, level):
     for a in range(len(taps)):
         for b in range(a + 1, len(taps)):
             (i1, r1), (i2, r2) = taps[a], taps[b]
+            if r2 > r1 + HIGHER_TOL:
+                continue                                       # R2 must be a LOWER high than R1
             top = max(r1, r2)
             if any(m15[k]["close"] > top for k in range(i1, last + 1)):
                 continue                                       # closed above the box -> setup failed
@@ -227,6 +230,8 @@ def find_buy(m15, level):
     for a in range(len(taps)):
         for b in range(a + 1, len(taps)):
             (i1, s1), (i2, s2) = taps[a], taps[b]
+            if s2 < s1 - HIGHER_TOL:
+                continue                                       # S2 must be a HIGHER low than S1
             bottom = min(s1, s2)
             if any(m15[k]["close"] < bottom for k in range(i1, last + 1)):
                 continue                                       # closed below the box -> setup failed
