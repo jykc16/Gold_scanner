@@ -1,0 +1,4 @@
+__pycache__/
+mt5/state.json
+mt5/mt5_offset.json
+signal.png

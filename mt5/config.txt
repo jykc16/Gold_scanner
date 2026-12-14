@@ -1,0 +1,16 @@
+# Gold scanner (MT5) settings — fill in, then save
+
+# Your gold bot from BotFather, and your chat ID (same as in GitHub secrets)
+TELEGRAM_BOT_TOKEN=PASTE_YOUR_GOLD_BOT_TOKEN
+TELEGRAM_CHAT_ID=PASTE_YOUR_CHAT_ID
+
+# Gold symbol exactly as your MT5 shows it (yours looks like XAUUSD_h)
+SYMBOL=XAUUSD_h
+
+# Label at the start of each message, so you can tell it apart from the GitHub bot
+TAG=🖥 MT5
+
+# Optional: leave empty to use whatever account MT5 is already logged into
+MT5_LOGIN=
+MT5_PASSWORD=
+MT5_SERVER=
