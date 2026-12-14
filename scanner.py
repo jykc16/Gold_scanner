@@ -1,14 +1,14 @@
 """
-XAUUSD (Gold) 1H S/R + 15m double-tap scanner -> Telegram signals
+XAUUSD (Gold) scanner -> Telegram signals (setup from the Buy/Sell videos)
 
-Step 1 (1H): latest resistance = most recent 1H swing high, latest support = most recent 1H swing low.
-Step 2 (15m): at a 1H level, wait for 2 taps:
-   SELL: R1 = first 15m swing high at the 1H resistance (often a wick spike above it)
-         R2 = second, lower-or-equal 15m swing high that fails at the same level
-         Signal  = sent as soon as R2 is confirmed (2 candles after it) and price is below R2
-   BUY:  S1 = first 15m swing low at the 1H support
-         S2 = second, higher-or-equal 15m swing low that holds the same level
-         Signal  = sent as soon as S2 is confirmed (2 candles after it) and price is above S2
+Step 1 (1H): latest line drawn at candle BODIES:
+         resistance = latest 1H body swing high, support = latest 1H body swing low.
+Step 2 (15m): two wick rejections at that line:
+   SELL: R1 & R2 = wicks poking ABOVE the line, bodies staying at/below it.
+         Signal = first red 15m candle closing below the line and below R2's low.
+   BUY:  S1 & S2 = wicks poking BELOW the line, bodies staying at/above it.
+         Signal = first green 15m candle closing above the line and above S2's high.
+   SL beyond the wick zone, TP1 0.5%, TP2 0.9%.
 Data: Twelve Data API (1 call per run; 1H is built from the 15m candles).
 """
 import os
@@ -20,15 +20,15 @@ from datetime import datetime, timezone, timedelta
 SYMBOL = "XAU/USD"
 BARS_15M = 1000          # ~10 trading days of 15m candles
 H1_SWING = 3             # 1H swing = higher/lower than 3 candles on each side
-MIN_TOUCHES = 2          # a 1H line needs at least 2 swing touches to count
 M15_SWING = 2            # 15m swing = higher/lower than 2 candles on each side
 H1_LOOKBACK = 200        # 1H candles used to find levels (~8 days)
-MERGE_DIST = 4.0         # $: 1H levels closer than this are merged into one line
-LEVEL_TOL = 8.0          # $: a 15m swing within this distance "touches" the 1H level
-MAX_SPIKE = 25.0         # $: R1/S1 wick may poke past the level by up to this much
-TAP_WINDOW = 40          # 15m candles: R1 and R2 must both be within the last ~10 hours
-TRIGGER_WINDOW = 3       # 15m candles: signal sent within 45 min after R2/S2 is confirmed
-SL_BUFFER = 2.0          # $ beyond R1/S1 for the stop loss
+LEVEL_TOL = 5.0          # $: R/S candle BODY may close at most this far past the 1H line
+MAX_SPIKE = 40.0         # $: R/S wick may poke past the 1H line by up to this much
+TAP_WINDOW = 24          # 15m candles: R1 and R2 must both be within the last 6 hours
+TP1_PCT = 0.5            # % target 1 (from the videos: ~0.5%)
+TP2_PCT = 0.9            # % target 2 (from the videos: ~0.9%)
+TRIGGER_WINDOW = 8       # 15m candles: confirmation candle must come within 2h of R2/S2
+SL_BUFFER = 2.0          # $ beyond the R/S wick zone for the stop loss
 STATE_FILE = "state.json"
 
 
@@ -66,90 +66,94 @@ def to_1h(bars):
 
 
 # ---------------- Swings & levels ----------------
-def swings(bars, n):
-    """Return (highs, lows) as lists of (index, price). A swing needs n candles each side."""
+def body_hi(b): return max(b["open"], b["close"])
+def body_lo(b): return min(b["open"], b["close"])
+
+
+def swings(bars, n, hi=lambda b: b["high"], lo=lambda b: b["low"]):
+    """(index, price) swing highs/lows: higher/lower than n candles on each side."""
     highs, lows = [], []
     for i in range(n, len(bars) - n):
         win = bars[i - n:i + n + 1]
-        if bars[i]["high"] == max(x["high"] for x in win):
-            highs.append((i, bars[i]["high"]))
-        if bars[i]["low"] == min(x["low"] for x in win):
-            lows.append((i, bars[i]["low"]))
+        if hi(bars[i]) == max(hi(x) for x in win):
+            highs.append((i, hi(bars[i])))
+        if lo(bars[i]) == min(lo(x) for x in win):
+            lows.append((i, lo(bars[i])))
     return highs, lows
 
 
-def merge_levels(prices):
-    groups = []
-    for p in sorted(prices):
-        if groups and p - groups[-1][-1] <= MERGE_DIST:
-            groups[-1].append(p)
-        else:
-            groups.append([p])
-    return [round(sum(g) / len(g), 2) for g in groups if len(g) >= MIN_TOUCHES]
-
-
 def h1_levels(h1):
-    """Latest 1H resistance = most recent 1H swing high; latest support = most recent swing low."""
+    """Step 1: latest 1H line, drawn at candle BODIES (open/close), not wicks.
+    Resistance = latest 1H body swing high, support = latest 1H body swing low."""
     h1 = h1[-H1_LOOKBACK:]
-    highs, lows = swings(h1, H1_SWING)
-    res = [round(highs[-1][1], 2)] if highs else []
-    sup = [round(lows[-1][1], 2)] if lows else []
+    highs, lows = swings(h1, H1_SWING, hi=body_hi, lo=body_lo)
+    res = round(highs[-1][1], 2) if highs else None
+    sup = round(lows[-1][1], 2) if lows else None
     return res, sup
 
 
-# ---------------- Step 2: 15m double tap ----------------
-def find_sell(m15, res_levels, sup_levels):
+# ---------------- Step 2: 15m double tap (wick rejection) ----------------
+def find_sell(m15, level):
+    """R1 & R2 = 15m wicks that poke ABOVE the 1H resistance while the candle body
+    stays at/below it. Signal = first red candle closing below the line and below R2's low."""
+    if level is None:
+        return None
     last = len(m15) - 1
     highs, _ = swings(m15, M15_SWING)
-    highs = [(i, p) for i, p in highs if i >= last - TAP_WINDOW]
-    for level in res_levels:
-        taps = [(i, p) for i, p in highs if level - LEVEL_TOL <= p <= level + MAX_SPIKE]
-        for a in range(len(taps)):
-            for b in range(a + 1, len(taps)):
-                (i1, r1), (i2, r2) = taps[a], taps[b]
-                if r2 > r1 or r2 < level - LEVEL_TOL:
-                    continue
-                # nothing after R1 may close above R1 (resistance must hold)
-                if any(m15[k]["close"] > r1 for k in range(i1, last + 1)):
-                    continue
-                t = m15[last]
-                if not (i2 + M15_SWING <= last <= i2 + M15_SWING + TRIGGER_WINDOW):
-                    continue
-                if t["close"] < r2:
-                    entry, sl = t["close"], r1 + SL_BUFFER
-                    risk = sl - entry
-                    below = [s for s in sup_levels if s <= entry - risk]  # at least 1R away
-                    tp1 = max(below) if below else entry - risk
-                    return dict(side="SELL 🔴", level=level, tap1=("R1", r1, m15[i1]["time"]),
-                                tap2=("R2", r2, m15[i2]["time"]), entry=entry, sl=sl,
-                                tp1=tp1, tp2=entry - 2 * (sl - entry), bar=t["time"])
+    taps = [(i, p) for i, p in highs
+            if i >= last - TAP_WINDOW
+            and level < p <= level + MAX_SPIKE                # wick above the line
+            and body_hi(m15[i]) <= level + LEVEL_TOL]         # body rejected at the line
+    for a in range(len(taps)):
+        for b in range(a + 1, len(taps)):
+            (i1, r1), (i2, r2) = taps[a], taps[b]
+            top = max(r1, r2)
+            if any(m15[k]["close"] > level + LEVEL_TOL for k in range(i1, last + 1)):
+                continue                                       # line broken -> setup cancelled
+            if not (i2 + M15_SWING <= last <= i2 + TRIGGER_WINDOW):
+                continue
+            t = m15[last]
+            trig = lambda x: x["close"] < x["open"] and x["close"] < level and x["close"] < m15[i2]["low"]
+            if any(trig(m15[k]) for k in range(i2 + M15_SWING, last)):
+                continue                                       # already signalled earlier
+            if trig(t):
+                entry = t["close"]
+                return dict(side="SELL 🔴", level=level, tap1=("R1", r1, m15[i1]["time"]),
+                            tap2=("R2", r2, m15[i2]["time"]), zone=(level, top), entry=entry,
+                            sl=top + SL_BUFFER, tp1=entry * (1 - TP1_PCT / 100),
+                            tp2=entry * (1 - TP2_PCT / 100), bar=t["time"])
     return None
 
 
-def find_buy(m15, res_levels, sup_levels):
+def find_buy(m15, level):
+    """S1 & S2 = 15m wicks that poke BELOW the 1H support while the candle body
+    stays at/above it. Signal = first green candle closing above the line and above S2's high."""
+    if level is None:
+        return None
     last = len(m15) - 1
     _, lows = swings(m15, M15_SWING)
-    lows = [(i, p) for i, p in lows if i >= last - TAP_WINDOW]
-    for level in sup_levels:
-        taps = [(i, p) for i, p in lows if level - MAX_SPIKE <= p <= level + LEVEL_TOL]
-        for a in range(len(taps)):
-            for b in range(a + 1, len(taps)):
-                (i1, s1), (i2, s2) = taps[a], taps[b]
-                if s2 < s1 or s2 > level + LEVEL_TOL:
-                    continue
-                if any(m15[k]["close"] < s1 for k in range(i1, last + 1)):
-                    continue
-                t = m15[last]
-                if not (i2 + M15_SWING <= last <= i2 + M15_SWING + TRIGGER_WINDOW):
-                    continue
-                if t["close"] > s2:
-                    entry, sl = t["close"], s1 - SL_BUFFER
-                    risk = entry - sl
-                    above = [r for r in res_levels if r >= entry + risk]  # at least 1R away
-                    tp1 = min(above) if above else entry + risk
-                    return dict(side="BUY 🟢", level=level, tap1=("S1", s1, m15[i1]["time"]),
-                                tap2=("S2", s2, m15[i2]["time"]), entry=entry, sl=sl,
-                                tp1=tp1, tp2=entry + 2 * (entry - sl), bar=t["time"])
+    taps = [(i, p) for i, p in lows
+            if i >= last - TAP_WINDOW
+            and level - MAX_SPIKE <= p < level
+            and body_lo(m15[i]) >= level - LEVEL_TOL]
+    for a in range(len(taps)):
+        for b in range(a + 1, len(taps)):
+            (i1, s1), (i2, s2) = taps[a], taps[b]
+            bottom = min(s1, s2)
+            if any(m15[k]["close"] < level - LEVEL_TOL for k in range(i1, last + 1)):
+                continue
+            if not (i2 + M15_SWING <= last <= i2 + TRIGGER_WINDOW):
+                continue
+            t = m15[last]
+            trig = lambda x: x["close"] > x["open"] and x["close"] > level and x["close"] > m15[i2]["high"]
+            if any(trig(m15[k]) for k in range(i2 + M15_SWING, last)):
+                continue
+            if trig(t):
+                entry = t["close"]
+                return dict(side="BUY 🟢", level=level, tap1=("S1", s1, m15[i1]["time"]),
+                            tap2=("S2", s2, m15[i2]["time"]), zone=(bottom, level), entry=entry,
+                            sl=bottom - SL_BUFFER, tp1=entry * (1 + TP1_PCT / 100),
+                            tp2=entry * (1 + TP2_PCT / 100), bar=t["time"])
     return None
 
 
@@ -158,7 +162,7 @@ def scan(bars):
     m15 = [b for b in bars if (now - b["time"]).total_seconds() >= 15 * 60]  # closed candles only
     h1 = [b for b in to_1h(m15) if b["time"] + timedelta(hours=1) <= now]      # closed 1H only
     res, sup = h1_levels(h1)
-    return find_sell(m15, res, sup) or find_buy(m15, res, sup)
+    return find_sell(m15, res) or find_buy(m15, sup)
 
 
 # ---------------- Telegram + state ----------------
@@ -185,9 +189,6 @@ def load_state():
 
 def format_msg(s):
     risk = abs(s["entry"] - s["sl"])
-    # TP1 = nearer target, TP2 = farther target
-    t1, t2 = sorted([s["tp1"], s["tp2"]], key=lambda x: abs(x - s["entry"]))
-    s = dict(s, tp1=t1, tp2=t2)
     rr1 = abs(s["tp1"] - s["entry"]) / risk if risk else 0
     rr2 = abs(s["tp2"] - s["entry"]) / risk if risk else 0
     n1, p1, t1 = s["tap1"]
@@ -197,11 +198,12 @@ def format_msg(s):
         f"<b>XAUUSD {s['side']}</b>\n"
         f"1H {kind}: <b>{s['level']:.2f}</b>\n"
         f"15m {n1}: {p1:.2f} ({myt(t1)})\n"
-        f"15m {n2}: {p2:.2f} ({myt(t2)})\n\n"
+        f"15m {n2}: {p2:.2f} ({myt(t2)})\n"
+        f"Rejection zone: {s['zone'][0]:.2f} – {s['zone'][1]:.2f}\n\n"
         f"Entry: <b>{s['entry']:.2f}</b>  (candle close {myt(s['bar'])} MYT)\n"
         f"SL: {s['sl']:.2f}\n"
-        f"TP1: {s['tp1']:.2f}  | RR {rr1:.1f}\n"
-        f"TP2: {s['tp2']:.2f}  | RR {rr2:.1f}\n"
+        f"TP1 ({TP1_PCT}%): {s['tp1']:.2f}  | RR {rr1:.1f}\n"
+        f"TP2 ({TP2_PCT}%): {s['tp2']:.2f}  | RR {rr2:.1f}\n"
         f"<i>Price feed: Twelve Data (may differ ~$1–2 from your broker) · not financial advice</i>"
     )
 
