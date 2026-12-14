@@ -5,9 +5,9 @@ Step 1 (1H): latest line drawn at candle BODIES:
          resistance = latest 1H body swing high, support = latest 1H body swing low.
 Step 2 (15m): two wick rejections at that line:
    SELL: R1 & R2 = wicks poking ABOVE the line, bodies staying at/below it.
-         Signal = first red 15m candle closing back below the line (from R2 on).
+         Signal = as soon as the R2 candle closes (entry = its close).
    BUY:  S1 & S2 = wicks poking BELOW the line, bodies staying at/above it.
-         Signal = first green 15m candle closing back above the line (from S2 on).
+         Signal = as soon as the S2 candle closes (entry = its close).
    SL = a 15m candle CLOSES outside the box (above R-wicks / below S-wicks). TP1 100 pips ($10), TP2 200 pips ($20).
    After a signal the bot follows the trade and alerts SL / TP1 / TP2.
 Data: Twelve Data API (1 call per check; 1H is built from the 15m candles; weekend filler candles removed).
@@ -29,7 +29,6 @@ TAP_WINDOW = 24          # 15m candles: R1 and R2 must both be within the last 6
 PIP = 0.10               # gold: 1 pip = $0.10
 TP1_PIPS = 100           # target 1 = 100 pips ($10)
 TP2_PIPS = 200           # target 2 = 200 pips ($20)
-TRIGGER_WINDOW = 8       # 15m candles: confirmation candle must come within 2h of R2/S2
 STATE_FILE = "state.json"
 
 
@@ -127,13 +126,12 @@ def find_sell(m15, level):
             top = max(r1, r2)
             if any(m15[k]["close"] > top for k in range(i1, last + 1)):
                 continue                                       # closed above the box -> setup failed
-            if not (i2 <= last <= i2 + TRIGGER_WINDOW):
-                continue
+            if i2 - i1 < 2:
+                continue                                       # R1 and R2 need a pullback between them
+            if not (i2 <= last <= i2 + M15_SWING):
+                continue                                       # signal as soon as R2 has formed
             t = m15[last]
-            trig = lambda x: x["close"] < x["open"] and x["close"] < level   # red close back below the line
-            if any(trig(m15[k]) for k in range(i2, last)):
-                continue                                       # already signalled earlier
-            if trig(t):
+            if True:
                 entry = t["close"]
                 return dict(side="SELL 🔴", level=level, tap1=("R1", r1, m15[i1]["time"]),
                             tap2=("R2", r2, m15[i2]["time"]), zone=(level, top), entry=entry,
@@ -161,13 +159,12 @@ def find_buy(m15, level):
             bottom = min(s1, s2)
             if any(m15[k]["close"] < bottom for k in range(i1, last + 1)):
                 continue                                       # closed below the box -> setup failed
-            if not (i2 <= last <= i2 + TRIGGER_WINDOW):
-                continue
+            if i2 - i1 < 2:
+                continue                                       # S1 and S2 need a pullback between them
+            if not (i2 <= last <= i2 + M15_SWING):
+                continue                                       # signal as soon as S2 has formed
             t = m15[last]
-            trig = lambda x: x["close"] > x["open"] and x["close"] > level   # green close back above the line
-            if any(trig(m15[k]) for k in range(i2, last)):
-                continue
-            if trig(t):
+            if True:
                 entry = t["close"]
                 return dict(side="BUY 🟢", level=level, tap1=("S1", s1, m15[i1]["time"]),
                             tap2=("S2", s2, m15[i2]["time"]), zone=(bottom, level), entry=entry,
