@@ -11,7 +11,8 @@ Step 2 (15m): two wick rejections at that line:
    BUY:  S1 & S2 = rejection candles: visible lower wick (>= 10% of the candle), poking BELOW the line,
          body staying at/above it.
          Signal = as soon as the S2 candle closes (entry = its close).
-   SL = a 15m candle CLOSES outside the box (above R-wicks / below S-wicks). TP1 100 pips ($10), TP2 200 pips ($20).
+   Filters: reversal only (against 1H EMA50 trend) and big box (risk > $8).
+   SL = hard stop $1 beyond the box, TP = 1:1.
    After a signal the bot follows the trade and alerts SL / TP1 / TP2.
 Data: Twelve Data API (1 call per check; 1H is built from the 15m candles; weekend filler candles removed).
 """
@@ -36,8 +37,11 @@ MAX_SPIKE = 40.0         # $: R/S wick may poke past the 1H line by up to this m
 TAP_HOURS = 6            # R1/R2 (S1/S2) must both be within the last 6 hours
 MIN_WICK = 0.10          # rejection: any visible wick through the line (>= 10% of the candle range) counts
 PIP = 0.10               # gold: 1 pip = $0.10
-TP1_PIPS = 100           # target 1 = 100 pips ($10)
-TP2_PIPS = 200           # target 2 = 200 pips ($20)
+STOP_BUFFER = 1.0        # hard stop $1 beyond the R/S box
+MIN_RISK = 8.0           # only "big box" setups: entry-to-stop risk must be more than $8
+TP_RR = 1.0              # take profit at 1x the risk (1:1)
+REVERSAL_ONLY = True     # only trades AGAINST the 1H trend (EMA50): SELL after a rally, BUY after a drop
+EMA_LEN = 50
 STATE_FILE = "state.json"
 
 
@@ -174,8 +178,8 @@ def find_sell(m15, level):
                 entry = t["close"]
                 return dict(side="SELL 🔴", level=level, tap1=("R1", r1, m15[i1]["time"]),
                             tap2=("R2", r2, m15[i2]["time"]), zone=(level, top), entry=entry,
-                            sl=top, tp1=entry - TP1_PIPS * PIP,
-                            tp2=entry - TP2_PIPS * PIP, bar=t["time"])
+                            sl=top + STOP_BUFFER, tp1=entry - TP_RR * (top + STOP_BUFFER - entry),
+                            tp2=None, bar=t["time"])
     return None
 
 
@@ -210,8 +214,8 @@ def find_buy(m15, level):
                 entry = t["close"]
                 return dict(side="BUY 🟢", level=level, tap1=("S1", s1, m15[i1]["time"]),
                             tap2=("S2", s2, m15[i2]["time"]), zone=(bottom, level), entry=entry,
-                            sl=bottom, tp1=entry + TP1_PIPS * PIP,
-                            tp2=entry + TP2_PIPS * PIP, bar=t["time"])
+                            sl=bottom - STOP_BUFFER, tp1=entry + TP_RR * (entry - bottom + STOP_BUFFER),
+                            tp2=None, bar=t["time"])
     return None
 
 
@@ -222,14 +226,21 @@ def scan(bars):
     if not m15 or m15[-1]["time"].weekday() == 6:
         return None                                    # skip the Monday-open gap hour (Sunday UTC)
     res, sup = h1_levels(h1)
-    for level in res:
-        s = find_sell(m15, level)
-        if s:
-            return s
-    for level in sup:
-        s = find_buy(m15, level)
-        if s:
-            return s
+    # 1H trend: EMA50 of 1H closes
+    ema = None
+    for b in h1:
+        ema = b["close"] if ema is None else ema + (b["close"] - ema) * 2 / (EMA_LEN + 1)
+    up_trend = h1[-1]["close"] >= ema if ema is not None else True
+    if not REVERSAL_ONLY or up_trend:          # SELL only after price rallied (above EMA50)
+        for level in res:
+            s = find_sell(m15, level)
+            if s and abs(s["sl"] - s["entry"]) > MIN_RISK:
+                return s
+    if not REVERSAL_ONLY or not up_trend:      # BUY only after price dropped (below EMA50)
+        for level in sup:
+            s = find_buy(m15, level)
+            if s and abs(s["sl"] - s["entry"]) > MIN_RISK:
+                return s
     return None
 
 
@@ -257,21 +268,18 @@ def load_state():
 
 def format_msg(s):
     risk = abs(s["entry"] - s["sl"])
-    rr1 = abs(s["tp1"] - s["entry"]) / risk if risk else 0
-    rr2 = abs(s["tp2"] - s["entry"]) / risk if risk else 0
     n1, p1, t1 = s["tap1"]
     n2, p2, t2 = s["tap2"]
     kind = "Resistance" if s["side"].startswith("SELL") else "Support"
     return (
-        f"<b>XAUUSD {s['side']}</b>\n"
+        f"<b>XAUUSD {s['side']}</b>  (reversal · big box)\n"
         f"Fresh 1H {kind}: <b>{s['level']:.2f}</b>\n"
         f"15m {n1}: {p1:.2f} ({myt(t1)})\n"
         f"15m {n2}: {p2:.2f} ({myt(t2)})\n"
         f"Rejection zone: {s['zone'][0]:.2f} – {s['zone'][1]:.2f}\n\n"
         f"Entry: <b>{s['entry']:.2f}</b>  (candle close {myt(s['bar'])} MYT)\n"
-        f"SL: 15m candle CLOSES {'above' if s['side'].startswith('SELL') else 'below'} {s['sl']:.2f}\n"
-        f"TP1 ({TP1_PIPS} pips): {s['tp1']:.2f}  | RR {rr1:.1f}\n"
-        f"TP2 ({TP2_PIPS} pips): {s['tp2']:.2f}  | RR {rr2:.1f}\n"
+        f"SL: <b>{s['sl']:.2f}</b>  (${risk:.1f} = {risk / PIP:.0f} pips)\n"
+        f"TP: <b>{s['tp1']:.2f}</b>  (1:{TP_RR:g})\n"
         f"<i>Price feed: Twelve Data (may differ ~$1–2 from your broker) · not financial advice</i>"
     )
 
@@ -314,7 +322,7 @@ def draw_chart(m15, sig, path="signal.png"):
             ax.annotate(name, (t_index[t], price), color="#ffd600", fontsize=9, ha="center",
                         va="bottom" if sig["side"].startswith("SELL") else "top")
     for label, price, col, ls in (("Entry", sig["entry"], "white", "-"), ("SL", sig["sl"], "#ef5350", "--"),
-                                  ("TP1", sig["tp1"], "#00e676", "--"), ("TP2", sig["tp2"], "#00e676", "--")):
+                                  ("TP", sig["tp1"], "#00e676", "--")):
         ax.hlines(price, n - 12, n - 0.5, color=col, linestyle=ls, linewidth=0.9)
         ax.text(n - 0.5, price, f" {label} {price:.2f}", color=col, va="center", fontsize=8)
     ax.set_xlim(-1, n + 7)
@@ -332,30 +340,26 @@ def draw_chart(m15, sig, path="signal.png"):
 
 
 def follow_one(m15, state, t):
-    """Check one open signal: SL = 15m close outside the box, TP1/TP2 = price touched.
-    Returns True when the trade is finished."""
+    """Check one open signal: SL = stop price touched, TP = target touched. Returns True when finished."""
     sell = t["side"] == "SELL"
     since = datetime.fromisoformat(t["bar"])
     result = None
     for b in [x for x in m15 if x["time"] > since]:
         msg = None
-        if (sell and b["close"] > t["sl"]) or (not sell and b["close"] < t["sl"]):
-            msg = f"❌ <b>XAUUSD {t['side']} — SL</b>\n15m candle closed {'above' if sell else 'below'} the box ({b['close']:.2f} vs {t['sl']:.2f}). Setup failed."
-            result = "TP1 then SL" if t.get("tp1_hit") else "SL"
-        elif (sell and b["low"] <= t["tp2"]) or (not sell and b["high"] >= t["tp2"]):
-            msg = f"🎯 <b>XAUUSD {t['side']} — TP2 hit</b> ({t['tp2']:.2f})"
-            result = "TP2"
-        elif not t.get("tp1_hit") and ((sell and b["low"] <= t["tp1"]) or (not sell and b["high"] >= t["tp1"])):
-            msg = f"✅ <b>XAUUSD {t['side']} — TP1 hit</b> ({t['tp1']:.2f})"
-            t["tp1_hit"] = True
+        if (sell and b["high"] >= t["sl"]) or (not sell and b["low"] <= t["sl"]):
+            msg = f"❌ <b>XAUUSD {t['side']} — SL hit</b> ({t['sl']:.2f})"
+            result = "SL"
+        elif (sell and b["low"] <= t["tp1"]) or (not sell and b["high"] >= t["tp1"]):
+            msg = f"✅ <b>XAUUSD {t['side']} — TP hit</b> ({t['tp1']:.2f})"
+            result = "TP ✅"
         t["bar"] = b["time"].isoformat()
         if msg:
             send_telegram(msg + f"\n<i>{myt(b['time'])} MYT</i>")
             print(msg)
         if result:
             break
-    if not result and datetime.now(timezone.utc) - datetime.fromisoformat(t["opened"]) > timedelta(hours=24):
-        result = "TP1 (expired 24h)" if t.get("tp1_hit") else "expired 24h"
+    if not result and datetime.now(timezone.utc) - datetime.fromisoformat(t["opened"]) > timedelta(hours=48):
+        result = "expired 48h"
     if result:
         for e in state.get("log", []):
             if e["opened"] == t["opened"] and e["side"] == t["side"]:
