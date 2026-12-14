@@ -390,8 +390,24 @@ def daily_summary(state, now):
     state["summary_since"] = now.isoformat()
 
 
+def fetch_fresh():
+    """Fetch candles; if the candle that just closed isn't published yet, re-check every 20s (max ~2 min)."""
+    import time
+    for attempt in range(6):                 # max ~2 min of re-checks (keeps Twelve Data credits safe)
+        bars = fetch_15m()
+        now = datetime.now(timezone.utc)
+        expected = now.replace(second=0, microsecond=0) - timedelta(minutes=now.minute % 15 + 15)
+        closed = [b for b in bars if (now - b["time"]).total_seconds() >= 15 * 60]
+        if not closed or closed[-1]["time"] >= expected or not market_open(expected.replace(tzinfo=None)):
+            print(f"latest closed candle {closed[-1]['time'] if closed else None} (attempt {attempt + 1})")
+            return bars
+        time.sleep(20)
+    print("latest candle still missing after retries; using what we have")
+    return bars
+
+
 def run(state):
-    bars = fetch_15m()
+    bars = fetch_fresh()
     now = datetime.now(timezone.utc)
     m15 = [b for b in bars if (now - b["time"]).total_seconds() >= 15 * 60]
     if os.environ.get("DUMP_DATA") == "true":
@@ -410,7 +426,8 @@ def run(state):
         sent = state.get("sent", [])
         r2key = f"R2|{sig['tap2'][2].isoformat()}"
         if key not in sent and r2key not in sent:
-            msg = format_msg(sig)
+            delay = int((now - (sig["bar"] + timedelta(minutes=15))).total_seconds())
+            msg = format_msg(sig) + f"\n<i>Sent {delay}s after the candle closed</i>"
             try:
                 send_photo(draw_chart(m15, sig), msg)
             except Exception as e:                          # chart failed -> still send the text
