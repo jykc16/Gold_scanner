@@ -10,7 +10,7 @@ Step 2 (15m): two wick rejections at that line:
          Signal = first green 15m candle closing above the line and above S2's high.
    SL = a 15m candle CLOSES outside the box (above R-wicks / below S-wicks). TP1 0.5%, TP2 0.9%.
    After a signal the bot follows the trade and alerts SL / TP1 / TP2.
-Data: Twelve Data API (1 call per run; 1H is built from the 15m candles).
+Data: Twelve Data API (1 call per check; 1H is built from the 15m candles; weekend filler candles removed).
 """
 import os
 import json
@@ -21,9 +21,9 @@ from datetime import datetime, timezone, timedelta
 SYMBOL = "XAU/USD"
 BARS_15M = 1000          # ~10 trading days of 15m candles
 H1_SWING = 3             # 1H swing = higher/lower than 3 candles on each side
-M15_SWING = 2            # 15m swing = higher/lower than 2 candles on each side
+M15_SWING = 1            # 15m swing = higher/lower than 1 candle on each side
 H1_LOOKBACK = 200        # 1H candles used to find levels (~8 days)
-LEVEL_TOL = 5.0          # $: R/S candle BODY may close at most this far past the 1H line
+LEVEL_TOL = 8.0          # $: R/S candle BODY may close at most this far past the 1H line
 MAX_SPIKE = 40.0         # $: R/S wick may poke past the 1H line by up to this much
 TAP_WINDOW = 24          # 15m candles: R1 and R2 must both be within the last 6 hours
 TP1_PCT = 0.5            # % target 1 (from the videos: ~0.5%)
@@ -48,7 +48,20 @@ def fetch_15m():
         "time": datetime.strptime(v["datetime"], "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc),
         "open": float(v["open"]), "high": float(v["high"]),
         "low": float(v["low"]), "close": float(v["close"]),
-    } for v in data["values"]]
+    } for v in data["values"]
+        if market_open(datetime.strptime(v["datetime"], "%Y-%m-%d %H:%M:%S"))]
+
+
+def market_open(t):
+    """Gold trades Sun ~22:00 UTC to Fri ~22:00 UTC; drop flat weekend filler candles."""
+    wd = t.weekday()  # Mon=0 .. Sun=6
+    if wd == 5:
+        return False
+    if wd == 4 and t.hour >= 22:
+        return False
+    if wd == 6 and t.hour < 22:
+        return False
+    return True
 
 
 def to_1h(bars):
