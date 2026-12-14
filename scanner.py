@@ -8,7 +8,8 @@ Step 2 (15m): two wick rejections at that line:
          Signal = first red 15m candle closing below the line and below R2's low.
    BUY:  S1 & S2 = wicks poking BELOW the line, bodies staying at/above it.
          Signal = first green 15m candle closing above the line and above S2's high.
-   SL beyond the wick zone, TP1 0.5%, TP2 0.9%.
+   SL = a 15m candle CLOSES outside the box (above R-wicks / below S-wicks). TP1 0.5%, TP2 0.9%.
+   After a signal the bot follows the trade and alerts SL / TP1 / TP2.
 Data: Twelve Data API (1 call per run; 1H is built from the 15m candles).
 """
 import os
@@ -28,7 +29,6 @@ TAP_WINDOW = 24          # 15m candles: R1 and R2 must both be within the last 6
 TP1_PCT = 0.5            # % target 1 (from the videos: ~0.5%)
 TP2_PCT = 0.9            # % target 2 (from the videos: ~0.9%)
 TRIGGER_WINDOW = 8       # 15m candles: confirmation candle must come within 2h of R2/S2
-SL_BUFFER = 2.0          # $ beyond the R/S wick zone for the stop loss
 STATE_FILE = "state.json"
 
 
@@ -108,8 +108,8 @@ def find_sell(m15, level):
         for b in range(a + 1, len(taps)):
             (i1, r1), (i2, r2) = taps[a], taps[b]
             top = max(r1, r2)
-            if any(m15[k]["close"] > level + LEVEL_TOL for k in range(i1, last + 1)):
-                continue                                       # line broken -> setup cancelled
+            if any(m15[k]["close"] > top for k in range(i1, last + 1)):
+                continue                                       # closed above the box -> setup failed
             if not (i2 + M15_SWING <= last <= i2 + TRIGGER_WINDOW):
                 continue
             t = m15[last]
@@ -120,7 +120,7 @@ def find_sell(m15, level):
                 entry = t["close"]
                 return dict(side="SELL 🔴", level=level, tap1=("R1", r1, m15[i1]["time"]),
                             tap2=("R2", r2, m15[i2]["time"]), zone=(level, top), entry=entry,
-                            sl=top + SL_BUFFER, tp1=entry * (1 - TP1_PCT / 100),
+                            sl=top, tp1=entry * (1 - TP1_PCT / 100),
                             tp2=entry * (1 - TP2_PCT / 100), bar=t["time"])
     return None
 
@@ -140,8 +140,8 @@ def find_buy(m15, level):
         for b in range(a + 1, len(taps)):
             (i1, s1), (i2, s2) = taps[a], taps[b]
             bottom = min(s1, s2)
-            if any(m15[k]["close"] < level - LEVEL_TOL for k in range(i1, last + 1)):
-                continue
+            if any(m15[k]["close"] < bottom for k in range(i1, last + 1)):
+                continue                                       # closed below the box -> setup failed
             if not (i2 + M15_SWING <= last <= i2 + TRIGGER_WINDOW):
                 continue
             t = m15[last]
@@ -152,7 +152,7 @@ def find_buy(m15, level):
                 entry = t["close"]
                 return dict(side="BUY 🟢", level=level, tap1=("S1", s1, m15[i1]["time"]),
                             tap2=("S2", s2, m15[i2]["time"]), zone=(bottom, level), entry=entry,
-                            sl=bottom - SL_BUFFER, tp1=entry * (1 + TP1_PCT / 100),
+                            sl=bottom, tp1=entry * (1 + TP1_PCT / 100),
                             tp2=entry * (1 + TP2_PCT / 100), bar=t["time"])
     return None
 
@@ -201,11 +201,39 @@ def format_msg(s):
         f"15m {n2}: {p2:.2f} ({myt(t2)})\n"
         f"Rejection zone: {s['zone'][0]:.2f} – {s['zone'][1]:.2f}\n\n"
         f"Entry: <b>{s['entry']:.2f}</b>  (candle close {myt(s['bar'])} MYT)\n"
-        f"SL: {s['sl']:.2f}\n"
+        f"SL: 15m candle CLOSES {'above' if s['side'].startswith('SELL') else 'below'} {s['sl']:.2f}\n"
         f"TP1 ({TP1_PCT}%): {s['tp1']:.2f}  | RR {rr1:.1f}\n"
         f"TP2 ({TP2_PCT}%): {s['tp2']:.2f}  | RR {rr2:.1f}\n"
         f"<i>Price feed: Twelve Data (may differ ~$1–2 from your broker) · not financial advice</i>"
     )
+
+
+def follow_trade(m15, state):
+    """Check the open signal: SL = 15m close outside the box, TP1/TP2 = price touched."""
+    t = state.get("active")
+    if not t:
+        return
+    sell = t["side"] == "SELL"
+    since = datetime.fromisoformat(t["bar"])
+    for b in [x for x in m15 if x["time"] > since]:
+        msg = None
+        if (sell and b["close"] > t["sl"]) or (not sell and b["close"] < t["sl"]):
+            msg = f"❌ <b>XAUUSD {t['side']} — SL</b>\n15m candle closed {'above' if sell else 'below'} the box ({b['close']:.2f} vs {t['sl']:.2f}). Setup failed."
+            state.pop("active")
+        elif (sell and b["low"] <= t["tp2"]) or (not sell and b["high"] >= t["tp2"]):
+            msg = f"🎯 <b>XAUUSD {t['side']} — TP2 hit</b> ({t['tp2']:.2f})"
+            state.pop("active")
+        elif not t.get("tp1_hit") and ((sell and b["low"] <= t["tp1"]) or (not sell and b["high"] >= t["tp1"])):
+            msg = f"✅ <b>XAUUSD {t['side']} — TP1 hit</b> ({t['tp1']:.2f})"
+            t["tp1_hit"] = True
+        t["bar"] = b["time"].isoformat()
+        if msg:
+            send_telegram(msg + f"\n<i>{myt(b['time'])} MYT</i>")
+            print(msg)
+        if "active" not in state:
+            return
+    if datetime.now(timezone.utc) - datetime.fromisoformat(t["opened"]) > timedelta(hours=24):
+        state.pop("active")                                    # stop following after 24h
 
 
 def main():
@@ -215,21 +243,29 @@ def main():
                       f"Scanner is running. You'll get a message here when a setup appears.")
         print("Test message sent.")
         return
-    sig = scan(fetch_15m())
-    if not sig:
-        print("No signal.")
-        return
-    key = f"{sig['side']}|{sig['tap2'][2].isoformat()}"
+    bars = fetch_15m()
+    now = datetime.now(timezone.utc)
+    m15 = [b for b in bars if (now - b["time"]).total_seconds() >= 15 * 60]
     state = load_state()
-    if state.get("last_signal") == key:
-        print("Already sent.")
-        return
-    msg = format_msg(sig)
-    send_telegram(msg)
-    state["last_signal"] = key
+    follow_trade(m15, state)
+
+    sig = scan(bars)
+    if sig:
+        key = f"{sig['side']}|{sig['tap2'][2].isoformat()}"
+        if state.get("last_signal") != key:
+            msg = format_msg(sig)
+            send_telegram(msg)
+            state["last_signal"] = key
+            state["active"] = dict(side=sig["side"].split()[0], sl=sig["sl"], tp1=sig["tp1"],
+                                   tp2=sig["tp2"], bar=sig["bar"].isoformat(),
+                                   opened=sig["bar"].isoformat())
+            print("Signal sent:\n" + msg)
+        else:
+            print("Already sent.")
+    else:
+        print("No signal.")
     with open(STATE_FILE, "w") as f:
         json.dump(state, f)
-    print("Signal sent:\n" + msg)
 
 
 if __name__ == "__main__":
