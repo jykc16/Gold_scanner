@@ -5,9 +5,9 @@ Step 1 (1H): latest line drawn at candle BODIES:
          resistance = latest 1H body swing high, support = latest 1H body swing low.
 Step 2 (15m): two wick rejections at that line:
    SELL: R1 & R2 = wicks poking ABOVE the line, bodies staying at/below it.
-         Signal = first red 15m candle closing below the line and below R2's low.
+         Signal = first red 15m candle closing back below the line (from R2 on).
    BUY:  S1 & S2 = wicks poking BELOW the line, bodies staying at/above it.
-         Signal = first green 15m candle closing above the line and above S2's high.
+         Signal = first green 15m candle closing back above the line (from S2 on).
    SL = a 15m candle CLOSES outside the box (above R-wicks / below S-wicks). TP1 0.5%, TP2 0.9%.
    After a signal the bot follows the trade and alerts SL / TP1 / TP2.
 Data: Twelve Data API (1 call per check; 1H is built from the 15m candles; weekend filler candles removed).
@@ -113,6 +113,9 @@ def find_sell(m15, level):
         return None
     last = len(m15) - 1
     highs, _ = swings(m15, M15_SWING)
+    # the latest candle can be R2 itself (wick above the line, red close back below it)
+    if m15[last]["high"] >= m15[last - 1]["high"]:
+        highs.append((last, m15[last]["high"]))
     taps = [(i, p) for i, p in highs
             if i >= last - TAP_WINDOW
             and level < p <= level + MAX_SPIKE                # wick above the line
@@ -123,11 +126,11 @@ def find_sell(m15, level):
             top = max(r1, r2)
             if any(m15[k]["close"] > top for k in range(i1, last + 1)):
                 continue                                       # closed above the box -> setup failed
-            if not (i2 + M15_SWING <= last <= i2 + TRIGGER_WINDOW):
+            if not (i2 <= last <= i2 + TRIGGER_WINDOW):
                 continue
             t = m15[last]
-            trig = lambda x: x["close"] < x["open"] and x["close"] < level and x["close"] < m15[i2]["low"]
-            if any(trig(m15[k]) for k in range(i2 + M15_SWING, last)):
+            trig = lambda x: x["close"] < x["open"] and x["close"] < level   # red close back below the line
+            if any(trig(m15[k]) for k in range(i2, last)):
                 continue                                       # already signalled earlier
             if trig(t):
                 entry = t["close"]
@@ -145,6 +148,8 @@ def find_buy(m15, level):
         return None
     last = len(m15) - 1
     _, lows = swings(m15, M15_SWING)
+    if m15[last]["low"] <= m15[last - 1]["low"]:
+        lows.append((last, m15[last]["low"]))
     taps = [(i, p) for i, p in lows
             if i >= last - TAP_WINDOW
             and level - MAX_SPIKE <= p < level
@@ -155,11 +160,11 @@ def find_buy(m15, level):
             bottom = min(s1, s2)
             if any(m15[k]["close"] < bottom for k in range(i1, last + 1)):
                 continue                                       # closed below the box -> setup failed
-            if not (i2 + M15_SWING <= last <= i2 + TRIGGER_WINDOW):
+            if not (i2 <= last <= i2 + TRIGGER_WINDOW):
                 continue
             t = m15[last]
-            trig = lambda x: x["close"] > x["open"] and x["close"] > level and x["close"] > m15[i2]["high"]
-            if any(trig(m15[k]) for k in range(i2 + M15_SWING, last)):
+            trig = lambda x: x["close"] > x["open"] and x["close"] > level   # green close back above the line
+            if any(trig(m15[k]) for k in range(i2, last)):
                 continue
             if trig(t):
                 entry = t["close"]
@@ -272,11 +277,12 @@ def main():
 
     sig = scan(bars)
     if sig:
-        key = f"{sig['side']}|{sig['tap2'][2].isoformat()}"
-        if state.get("last_signal") != key:
+        key = f"{sig['side']}|{sig['level']:.2f}"          # one signal per 1H line
+        sent = state.get("sent", [])
+        if key not in sent:
             msg = format_msg(sig)
             send_telegram(msg)
-            state["last_signal"] = key
+            state["sent"] = (sent + [key])[-30:]
             state["active"] = dict(side=sig["side"].split()[0], sl=sig["sl"], tp1=sig["tp1"],
                                    tp2=sig["tp2"], bar=sig["bar"].isoformat(),
                                    opened=sig["bar"].isoformat())
