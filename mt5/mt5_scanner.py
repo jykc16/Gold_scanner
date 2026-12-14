@@ -1,7 +1,7 @@
 """
 Gold scanner — MT5 version (runs on your Windows PC with MetaTrader 5 open).
 Same strategy as the GitHub bot (scanner.py), but prices come live from YOUR broker via MT5.
-Only READS prices. Never places trades. Works with a demo account.
+Signals to Telegram. Optional auto-trading (AUTO_TRADE=yes in config.txt), demo accounts only by default.
 """
 import os
 import sys
@@ -33,6 +33,11 @@ os.environ["TELEGRAM_BOT_TOKEN"] = cfg["TELEGRAM_BOT_TOKEN"]
 os.environ["TELEGRAM_CHAT_ID"] = cfg["TELEGRAM_CHAT_ID"]
 SYMBOL = cfg.get("SYMBOL", "XAUUSD")
 TAG = cfg.get("TAG", "🖥 MT5")
+AUTO_TRADE = cfg.get("AUTO_TRADE", "no").lower() in ("yes", "y", "true", "1")
+LOT = float(cfg.get("LOT", "0.01") or 0.01)
+MAX_OPEN = int(cfg.get("MAX_OPEN", "3") or 3)
+ALLOW_LIVE = cfg.get("ALLOW_LIVE", "no").lower() in ("yes", "y", "true", "1")
+MAGIC = 151226                           # marks the bot's own trades
 
 import MetaTrader5 as mt5   # noqa: E402
 import scanner              # noqa: E402  (same strategy file as the GitHub bot)
@@ -97,10 +102,70 @@ scanner.format_msg = lambda s: _fmt(s).replace("Twelve Data (may differ ~$1–2 
                                                  "MT5 live (your broker)")
 
 
+# ---------- auto-trading (demo) ----------
+def bot_positions():
+    return [p for p in (mt5.positions_get(symbol=SYMBOL) or []) if p.magic == MAGIC]
+
+
+def place_trade(sig):
+    """Open a market trade for a new signal, with the signal's SL and TP on the order."""
+    if not AUTO_TRADE:
+        return
+    say = lambda t: _send_text(f"{TAG} · 🤖 {t}")
+    acc = mt5.account_info()
+    if acc is None:
+        return say("Not trading: no MT5 account connected.")
+    if acc.trade_mode != mt5.ACCOUNT_TRADE_MODE_DEMO and not ALLOW_LIVE:
+        return say("Not trading: this is a REAL account. Auto-trading is set to demo only.")
+    term = mt5.terminal_info()
+    if term is not None and not term.trade_allowed:
+        return say("Not trading: turn ON the <b>Algo Trading</b> button in MT5.")
+    open_now = bot_positions()
+    if len(open_now) >= MAX_OPEN:
+        return say(f"Skipped: already {len(open_now)} bot trades open (max {MAX_OPEN}).")
+
+    info = mt5.symbol_info(SYMBOL)
+    tick = mt5.symbol_info_tick(SYMBOL)
+    sell = sig["side"].startswith("SELL")
+    price = tick.bid if sell else tick.ask
+    sl, tp = round(sig["sl"], info.digits), round(sig["tp1"], info.digits)
+    # the market may have moved since the candle closed: SL/TP must still be on the right side
+    min_dist = (info.trade_stops_level or 0) * info.point
+    if (sell and not (sl - price > min_dist and price - tp > min_dist)) or \
+       (not sell and not (price - sl > min_dist and tp - price > min_dist)):
+        return say(f"Skipped: price {price:.2f} already too close to/past SL {sl:.2f} or TP {tp:.2f}.")
+
+    step = info.volume_step or 0.01
+    volume = max(info.volume_min, round(round(LOT / step) * step, 2))
+    filling = mt5.ORDER_FILLING_FOK if info.filling_mode & 1 else (
+        mt5.ORDER_FILLING_IOC if info.filling_mode & 2 else mt5.ORDER_FILLING_RETURN)
+    request = dict(action=mt5.TRADE_ACTION_DEAL, symbol=SYMBOL, volume=volume,
+                   type=mt5.ORDER_TYPE_SELL if sell else mt5.ORDER_TYPE_BUY, price=price,
+                   sl=sl, tp=tp, deviation=50, magic=MAGIC, comment="GoldScanner",
+                   type_time=mt5.ORDER_TIME_GTC, type_filling=filling)
+    r = mt5.order_send(request)
+    if r is None:
+        return say(f"Order failed: {mt5.last_error()}")
+    if r.retcode != mt5.TRADE_RETCODE_DONE:
+        return say(f"Order failed: {r.retcode} {r.comment}")
+    say(f"<b>Opened {'SELL' if sell else 'BUY'} {volume} lot</b> @ {r.price:.2f}\n"
+        f"SL {sl:.2f} · TP {tp:.2f} · ticket {r.order}\n"
+        f"Bot trades open: {len(open_now) + 1}/{MAX_OPEN} · {'DEMO' if acc.trade_mode == mt5.ACCOUNT_TRADE_MODE_DEMO else 'REAL'}")
+
+
+scanner.ON_SIGNAL = place_trade
+
+
 def main():
     connect()
     print("Gold scanner (MT5) running. Checks 5s after every 15m candle closes. Close this window to stop.")
-    _send_text(f"{TAG} · ✅ <b>Gold bot (MT5) started</b> on this PC · {SYMBOL}")
+    acc = mt5.account_info()
+    mode = "DEMO" if acc and acc.trade_mode == mt5.ACCOUNT_TRADE_MODE_DEMO else "REAL"
+    auto = (f"Auto-trading ON: {LOT} lot, max {MAX_OPEN} open" if AUTO_TRADE else "Auto-trading OFF (signals only)")
+    if AUTO_TRADE and mode == "REAL" and not ALLOW_LIVE:
+        auto = "Auto-trading BLOCKED: real account (demo only)"
+    _send_text(f"{TAG} · ✅ <b>Gold bot (MT5) started</b> on this PC · {SYMBOL} · {mode}\n{auto}")
+    print(auto)
     first = True
     while True:
         if not first:

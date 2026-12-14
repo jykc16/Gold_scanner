@@ -43,6 +43,7 @@ TP_RR = 1.0              # take profit at 1x the risk (1:1)
 REVERSAL_ONLY = True     # only trades AGAINST the 1H trend (EMA50): SELL after a rally, BUY after a drop
 EMA_LEN = 50
 STATE_FILE = "state.json"
+ON_SIGNAL = None         # optional hook (MT5 auto-trading): called with each NEW signal
 
 
 # ---------------- Data ----------------
@@ -444,6 +445,12 @@ def run(state):
             state["log"] = (state.get("log", []) + [dict(side=side, entry=sig["entry"],
                                                           opened=sig["bar"].isoformat())])[-50:]
             print("Signal sent:\n" + msg)
+            if ON_SIGNAL:
+                try:
+                    ON_SIGNAL(sig)
+                except Exception as e:
+                    print("auto-trade error:", repr(e))
+                    send_telegram(f"⚠️ Auto-trade error: <code>{str(e)[:300]}</code>")
         else:
             print("Already sent.")
     else:

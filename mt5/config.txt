@@ -10,6 +10,13 @@ SYMBOL=XAUUSD_h
 # Label at the start of each message, so you can tell it apart from the GitHub bot
 TAG=🖥 MT5
 
+# Auto-trading: yes = the bot opens trades by itself (DEMO account only), no = signals only
+AUTO_TRADE=yes
+LOT=0.01
+MAX_OPEN=3
+# Safety: the bot refuses to trade on a REAL account unless this is yes
+ALLOW_LIVE=no
+
 # Optional: leave empty to use whatever account MT5 is already logged into
 MT5_LOGIN=
 MT5_PASSWORD=
