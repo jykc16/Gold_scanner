@@ -2,7 +2,8 @@
 XAUUSD (Gold) scanner -> Telegram signals (setup from the Buy/Sell videos)
 
 Step 1 (1H): FRESH lines only = open/close of big 1H momentum candles (last 5 days) that no
-         later 1H candle has closed clearly through. Price below -> resistance, above -> support.
+         later 1H candle has closed clearly through. Last 1H close below the line -> resistance,
+         above -> support. No signals in the Monday-open gap hour.
 Step 2 (15m): two wick rejections at that line:
    SELL: R1 & R2 = rejection candles: visible upper wick (>= 10% of the candle), poking ABOVE the line,
          body staying at/below it.
@@ -129,9 +130,14 @@ def h1_levels(h1):
             below = any(c < p - LEVEL_TOL for c in later)
             if above and below:
                 continue                                         # crossed -> used up
-            target = sup if above else res
-            if all(abs(p - q) > MERGE_DIST for q in res + sup):
-                target.append(round(p, 2))
+            if all(abs(p - q) > MERGE_DIST for q in res):
+                res.append(round(p, 2))
+    # role by where price is NOW (last closed 1H candle): close below the line -> resistance,
+    # close above -> support
+    last_close = h1[-1]["close"]
+    lines = res
+    res = [l for l in lines if l > last_close]
+    sup = [l for l in lines if l <= last_close]
     return res, sup
 
 
@@ -213,6 +219,8 @@ def scan(bars):
     now = datetime.now(timezone.utc)
     m15 = [b for b in bars if (now - b["time"]).total_seconds() >= 15 * 60]  # closed candles only
     h1 = [b for b in to_1h(m15) if b["time"] + timedelta(hours=1) <= now]      # closed 1H only
+    if not m15 or m15[-1]["time"].weekday() == 6:
+        return None                                    # skip the Monday-open gap hour (Sunday UTC)
     res, sup = h1_levels(h1)
     for level in res:
         s = find_sell(m15, level)
