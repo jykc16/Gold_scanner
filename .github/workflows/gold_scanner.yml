@@ -35,7 +35,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - run: pip install requests
+      - run: pip install requests matplotlib
       - name: Run scanner
         env:
           TWELVEDATA_API_KEY: ${{ secrets.TWELVEDATA_API_KEY }}
@@ -55,9 +55,9 @@ jobs:
             fi
           }
           if [ "$LOOP" != "true" ]; then
-            python scanner.py
+            rc=0; python scanner.py || rc=$?
             save_state
-            exit 0
+            exit $rc
           fi
           end=$(( $(date +%s) + 345*60 ))
           while true; do

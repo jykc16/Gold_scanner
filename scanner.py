@@ -227,6 +227,61 @@ def format_msg(s):
     )
 
 
+def send_photo(png_path, caption):
+    with open(png_path, "rb") as f:
+        r = requests.post(f"https://api.telegram.org/bot{os.environ['TELEGRAM_BOT_TOKEN']}/sendPhoto",
+                          data={"chat_id": os.environ["TELEGRAM_CHAT_ID"], "caption": caption,
+                                "parse_mode": "HTML"}, files={"photo": f}, timeout=60)
+    if not r.json().get("ok"):
+        raise RuntimeError(f"Telegram photo error: {r.text}")
+
+
+def draw_chart(m15, sig, path="signal.png"):
+    """15m chart with the 1H line, R/S box, entry, SL and TPs."""
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from matplotlib.patches import Rectangle
+
+    bars = m15[-48:]
+    t_index = {b["time"]: i for i, b in enumerate(bars)}
+    fig, ax = plt.subplots(figsize=(8, 5), dpi=120)
+    fig.patch.set_facecolor("#111")
+    ax.set_facecolor("#111")
+    for i, b in enumerate(bars):
+        up = b["close"] >= b["open"]
+        col = "#26a69a" if up else "#ef5350"
+        ax.vlines(i, b["low"], b["high"], color=col, linewidth=1)
+        ax.add_patch(Rectangle((i - 0.35, min(b["open"], b["close"])), 0.7,
+                               max(abs(b["close"] - b["open"]), 0.05), color=col))
+    n = len(bars)
+    lo, hi = sig["zone"]
+    x0 = t_index.get(sig["tap1"][2], 0)
+    ax.add_patch(Rectangle((x0 - 0.5, lo), n - x0, hi - lo, color="#2962ff", alpha=0.35))
+    ax.axhline(sig["level"], color="#ff1744", linewidth=1.2)
+    ax.text(0, sig["level"], f" 1H {sig['level']:.2f}", color="#ff1744", va="bottom", fontsize=8)
+    for name, price, t in (sig["tap1"], sig["tap2"]):
+        if t in t_index:
+            ax.annotate(name, (t_index[t], price), color="#ffd600", fontsize=9, ha="center",
+                        va="bottom" if sig["side"].startswith("SELL") else "top")
+    for label, price, col, ls in (("Entry", sig["entry"], "white", "-"), ("SL", sig["sl"], "#ef5350", "--"),
+                                  ("TP1", sig["tp1"], "#00e676", "--"), ("TP2", sig["tp2"], "#00e676", "--")):
+        ax.hlines(price, n - 12, n - 0.5, color=col, linestyle=ls, linewidth=0.9)
+        ax.text(n - 0.5, price, f" {label} {price:.2f}", color=col, va="center", fontsize=8)
+    ax.set_xlim(-1, n + 7)
+    ticks = list(range(0, n, 8))
+    ax.set_xticks(ticks)
+    ax.set_xticklabels([myt(bars[i]["time"])[-5:] for i in ticks], color="#aaa", fontsize=8)
+    ax.tick_params(axis="y", colors="#aaa", labelsize=8)
+    for sp in ax.spines.values():
+        sp.set_color("#333")
+    ax.set_title(f"XAUUSD 15m — {sig['side'].split()[0]} setup (MYT)", color="white", fontsize=10)
+    fig.tight_layout()
+    fig.savefig(path, facecolor=fig.get_facecolor())
+    plt.close(fig)
+    return path
+
+
 def follow_trade(m15, state):
     """Check the open signal: SL = 15m close outside the box, TP1/TP2 = price touched."""
     t = state.get("active")
@@ -234,14 +289,15 @@ def follow_trade(m15, state):
         return
     sell = t["side"] == "SELL"
     since = datetime.fromisoformat(t["bar"])
+    result = None
     for b in [x for x in m15 if x["time"] > since]:
         msg = None
         if (sell and b["close"] > t["sl"]) or (not sell and b["close"] < t["sl"]):
             msg = f"❌ <b>XAUUSD {t['side']} — SL</b>\n15m candle closed {'above' if sell else 'below'} the box ({b['close']:.2f} vs {t['sl']:.2f}). Setup failed."
-            state.pop("active")
+            result = "TP1 then SL" if t.get("tp1_hit") else "SL"
         elif (sell and b["low"] <= t["tp2"]) or (not sell and b["high"] >= t["tp2"]):
             msg = f"🎯 <b>XAUUSD {t['side']} — TP2 hit</b> ({t['tp2']:.2f})"
-            state.pop("active")
+            result = "TP2"
         elif not t.get("tp1_hit") and ((sell and b["low"] <= t["tp1"]) or (not sell and b["high"] >= t["tp1"])):
             msg = f"✅ <b>XAUUSD {t['side']} — TP1 hit</b> ({t['tp1']:.2f})"
             t["tp1_hit"] = True
@@ -249,19 +305,38 @@ def follow_trade(m15, state):
         if msg:
             send_telegram(msg + f"\n<i>{myt(b['time'])} MYT</i>")
             print(msg)
-        if "active" not in state:
-            return
-    if datetime.now(timezone.utc) - datetime.fromisoformat(t["opened"]) > timedelta(hours=24):
-        state.pop("active")                                    # stop following after 24h
+        if result:
+            break
+    if not result and datetime.now(timezone.utc) - datetime.fromisoformat(t["opened"]) > timedelta(hours=24):
+        result = "TP1 (expired 24h)" if t.get("tp1_hit") else "expired 24h"
+    if result:
+        for e in state.get("log", []):
+            if e["opened"] == t["opened"] and e["side"] == t["side"]:
+                e["result"] = result
+        state.pop("active")
 
 
-def main():
-    if os.environ.get("TEST_MESSAGE") == "true":
-        bars = fetch_15m()
-        send_telegram(f"✅ <b>Gold bot connected</b>\nLatest XAUUSD 15m close: {bars[-1]['close']:.2f}\n"
-                      f"Scanner is running. You'll get a message here when a setup appears.")
-        print("Test message sent.")
+def daily_summary(state, now):
+    """Every morning from 07:00 MYT: yesterday's signals + results (also shows the bot is alive)."""
+    local = now + timedelta(hours=8)
+    today = local.strftime("%Y-%m-%d")
+    if local.hour < 7 or state.get("summary_date") == today:
         return
+    since = state.get("summary_since")
+    entries = [e for e in state.get("log", []) if not since or e["opened"] > since]
+    if entries:
+        lines = [f"• {myt(datetime.fromisoformat(e['opened']))} {e['side']} @ {e['entry']:.2f} → "
+                 f"{e.get('result', 'still open')}" for e in entries]
+        body = "\n".join(lines)
+    else:
+        body = "No setups since the last summary."
+    send_telegram(f"📊 <b>Gold bot daily summary</b> ({local.strftime('%d %b')})\n{body}\n"
+                  f"<i>Bot is running ✅</i>")
+    state["summary_date"] = today
+    state["summary_since"] = now.isoformat()
+
+
+def run(state):
     bars = fetch_15m()
     now = datetime.now(timezone.utc)
     m15 = [b for b in bars if (now - b["time"]).total_seconds() >= 15 * 60]
@@ -273,7 +348,6 @@ def main():
         return
     h1c = [b for b in to_1h(m15) if b["time"] + timedelta(hours=1) <= now]
     print("1H lines now: resistance=%s support=%s" % h1_levels(h1c))
-    state = load_state()
     follow_trade(m15, state)
 
     sig = scan(bars)
@@ -282,18 +356,48 @@ def main():
         sent = state.get("sent", [])
         if key not in sent:
             msg = format_msg(sig)
-            send_telegram(msg)
+            try:
+                send_photo(draw_chart(m15, sig), msg)
+            except Exception as e:                          # chart failed -> still send the text
+                print("chart failed:", e)
+                send_telegram(msg)
             state["sent"] = (sent + [key])[-30:]
-            state["active"] = dict(side=sig["side"].split()[0], sl=sig["sl"], tp1=sig["tp1"],
-                                   tp2=sig["tp2"], bar=sig["bar"].isoformat(),
-                                   opened=sig["bar"].isoformat())
+            side = sig["side"].split()[0]
+            state["active"] = dict(side=side, sl=sig["sl"], tp1=sig["tp1"], tp2=sig["tp2"],
+                                   bar=sig["bar"].isoformat(), opened=sig["bar"].isoformat())
+            state["log"] = (state.get("log", []) + [dict(side=side, entry=sig["entry"],
+                                                          opened=sig["bar"].isoformat())])[-50:]
             print("Signal sent:\n" + msg)
         else:
             print("Already sent.")
     else:
         print("No signal.")
+    daily_summary(state, now)
+
+
+def main():
+    if os.environ.get("TEST_MESSAGE") == "true":
+        bars = fetch_15m()
+        send_telegram(f"✅ <b>Gold bot connected</b>\nLatest XAUUSD 15m close: {bars[-1]['close']:.2f}\n"
+                      f"Scanner is running. You'll get a message here when a setup appears.")
+        print("Test message sent.")
+        return
+    state = load_state()
+    try:
+        run(state)
+        state["errors"] = 0
+    except Exception as e:
+        state["errors"] = state.get("errors", 0) + 1
+        print("ERROR:", repr(e))
+        if state["errors"] == 3:                            # alert once after 3 failed checks in a row
+            try:
+                send_telegram(f"⚠️ <b>Gold bot problem</b>\nThe last 3 checks failed:\n<code>{str(e)[:300]}</code>")
+            except Exception:
+                pass
     with open(STATE_FILE, "w") as f:
         json.dump(state, f)
+    if state.get("errors"):
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":
