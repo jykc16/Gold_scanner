@@ -14,6 +14,7 @@ Step 2 (15m): two wick rejections at that line, AFTER the vertical line:
          Signal = as soon as the S2 candle closes (entry = its close).
    Filters: reversal only (against 1H EMA50 trend) and big box (risk > $8).
    SL = hard stop $1 beyond the box, TP = 1:1.
+   News filter: no new signals/trades 30 min before/after high-impact USD news (Forex Factory).
    After a signal the bot follows the trade and alerts SL / TP1 / TP2.
 Data: Twelve Data API (1 call per check; 1H is built from the 15m candles; weekend filler candles removed).
 """
@@ -46,6 +47,9 @@ EMA_LEN = 50
 HIGHER_TOL = 0.0         # R2 <= R1 (lower high) / S2 >= S1 (higher low)
 ARRIVAL_TOL = 2.0        # 1H candle "arrives" at the line when it gets within $2 of it
 STATE_FILE = "state.json"
+NEWS_URL = "https://nfs.faireconomy.media/ff_calendar_thisweek.json"   # Forex Factory calendar
+NEWS_CURRENCIES = ("USD",)   # high-impact news for these currencies pauses the bot
+NEWS_MINUTES = 30            # no new signals/trades from 30 min before to 30 min after
 ON_SIGNAL = None         # optional hook (MT5 auto-trading): called with each NEW signal
 
 
@@ -420,7 +424,11 @@ def daily_summary(state, now):
         body = "\n".join(lines)
     else:
         body = "No setups since the last summary."
-    send_telegram(f"📊 <b>Gold bot daily summary</b> ({local.strftime('%d %b')})\n{body}\n"
+    today_news = [f"• {myt(t)[-5:]} {title}" for t, title in high_impact_news()
+                  if (t + timedelta(hours=8)).strftime("%Y-%m-%d") == today]
+    news_txt = ("\n\n📰 <b>Big USD news today</b> (no trades ±%d min):\n" % NEWS_MINUTES + "\n".join(today_news)
+                if today_news else "\n\n📰 No big USD news today")
+    send_telegram(f"📊 <b>Gold bot daily summary</b> ({local.strftime('%d %b')})\n{body}{news_txt}\n"
                   f"<i>Bot is running ✅</i>")
     state["summary_date"] = today
     state["summary_since"] = now.isoformat()
@@ -442,6 +450,35 @@ def fetch_fresh():
     return bars
 
 
+_news = {"t": None, "events": []}
+
+
+def high_impact_news():
+    """High-impact USD events this week (refreshed every 3 hours). If the calendar can't be
+    loaded, the last known list is used (and the bot keeps working)."""
+    now = datetime.now(timezone.utc)
+    if _news["t"] is None or now - _news["t"] > timedelta(hours=3):
+        try:
+            r = requests.get(NEWS_URL, timeout=20, headers={"User-Agent": "Mozilla/5.0 gold-scanner"})
+            events = []
+            for e in r.json():
+                if e.get("impact") == "High" and e.get("country") in NEWS_CURRENCIES:
+                    events.append((datetime.fromisoformat(e["date"]).astimezone(timezone.utc), e["title"]))
+            _news.update(t=now, events=sorted(events))
+        except Exception as ex:
+            print("news calendar unavailable:", repr(ex))
+            _news["t"] = now - timedelta(hours=2, minutes=45)   # retry in ~15 min
+    return _news["events"]
+
+
+def news_block(t):
+    """(time, title) of a high-impact event within NEWS_MINUTES of time t, else None."""
+    for et, title in high_impact_news():
+        if abs((t - et).total_seconds()) <= NEWS_MINUTES * 60:
+            return et, title
+    return None
+
+
 def run(state):
     bars = fetch_fresh()
     now = datetime.now(timezone.utc)
@@ -461,7 +498,14 @@ def run(state):
         key = f"{sig['side']}|{sig['level']:.2f}"          # one signal per 1H line
         sent = state.get("sent", [])
         r2key = f"R2|{sig['tap2'][2].isoformat()}"
-        if key not in sent and r2key not in sent:
+        blocked = news_block(now) if key not in sent and r2key not in sent else None
+        if blocked:
+            et, title = blocked
+            send_telegram(f"⏸ <b>XAUUSD {sig['side']} setup skipped</b>\nHigh-impact news: {title} at "
+                          f"{myt(et)} MYT\n<i>No trades {NEWS_MINUTES} min before/after big news</i>")
+            state["sent"] = (sent + [key, r2key])[-60:]
+            print("skipped for news:", title)
+        elif key not in sent and r2key not in sent:
             delay = int((now - (sig["bar"] + timedelta(minutes=15))).total_seconds())
             msg = format_msg(sig) + f"\n<i>Sent {delay}s after the candle closed</i>"
             try:
