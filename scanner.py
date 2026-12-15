@@ -364,10 +364,18 @@ def myt(t):
     return (t + timedelta(hours=8)).strftime("%d %b %H:%M")
 
 
+def plain(text):
+    import re
+    return re.sub(r"</?(b|i|code)>", "", text)
+
+
 def send_telegram(text):
     r = requests.post(f"https://api.telegram.org/bot{os.environ['TELEGRAM_BOT_TOKEN']}/sendMessage",
                       data={"chat_id": os.environ["TELEGRAM_CHAT_ID"], "text": text,
                             "parse_mode": "HTML"}, timeout=30)
+    if not r.json().get("ok") and "parse entities" in r.text:      # formatting problem -> send as plain text
+        r = requests.post(f"https://api.telegram.org/bot{os.environ['TELEGRAM_BOT_TOKEN']}/sendMessage",
+                          data={"chat_id": os.environ["TELEGRAM_CHAT_ID"], "text": plain(text)}, timeout=30)
     if not r.json().get("ok"):
         # makes the GitHub run fail (red) so a wrong token / chat ID is visible
         raise RuntimeError(f"Telegram error: {r.text}")
@@ -405,7 +413,7 @@ def format_msg_b(s):
     return (
         f"<b>Setup B · EMA pullback (5m scalp)</b>\n"
         f"<b>XAUUSD {s['side']}</b>\n"
-        f"EMA9 {s['ema9']:.2f} {'>' if s['side'].startswith('BUY') else '<'} EMA21 {s['ema21']:.2f} · RSI {s['rsi']:.0f}\n"
+        f"EMA9 {s['ema9']:.2f} {'above' if s['side'].startswith('BUY') else 'below'} EMA21 {s['ema21']:.2f} · RSI {s['rsi']:.0f}\n"
         f"Pullback to EMA21 + rejection candle\n\n"
         f"Entry: <b>{s['entry']:.2f}</b>  (5m candle close {myt(s['bar'])} MYT)\n"
         f"SL: <b>{s['sl']:.2f}</b>  (80 pips)\n"
@@ -458,6 +466,11 @@ def send_photo(png_path, caption):
         r = requests.post(f"https://api.telegram.org/bot{os.environ['TELEGRAM_BOT_TOKEN']}/sendPhoto",
                           data={"chat_id": os.environ["TELEGRAM_CHAT_ID"], "caption": caption,
                                 "parse_mode": "HTML"}, files={"photo": f}, timeout=60)
+    if not r.json().get("ok") and "parse entities" in r.text:      # formatting problem -> plain caption
+        with open(png_path, "rb") as f:
+            r = requests.post(f"https://api.telegram.org/bot{os.environ['TELEGRAM_BOT_TOKEN']}/sendPhoto",
+                              data={"chat_id": os.environ["TELEGRAM_CHAT_ID"], "caption": plain(caption)},
+                              files={"photo": f}, timeout=60)
     if not r.json().get("ok"):
         raise RuntimeError(f"Telegram photo error: {r.text}")
 
