@@ -58,7 +58,7 @@ ON_SIGNAL = None         # optional hook (MT5 auto-trading): called with each NE
 def fetch_15m():
     r = requests.get(
         "https://api.twelvedata.com/time_series",
-        params={"symbol": SYMBOL, "interval": "15min",
+        params={"symbol": SYMBOL, "interval": os.environ.get("DUMP_INTERVAL") or "15min",
                 "outputsize": 5000 if os.environ.get("DUMP_DATA") == "true" else BARS_15M,
                 "timezone": "UTC", "order": "ASC",
                 "apikey": os.environ["TWELVEDATA_API_KEY"]},

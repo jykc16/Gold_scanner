@@ -13,6 +13,10 @@ on:
         description: "Print candle data to the log (for checking)"
         type: boolean
         default: false
+      interval:
+        description: "Candle size for the data dump (5min, 15min, 1h)"
+        type: string
+        default: "15min"
       loop:
         description: "Keep scanning every 15 min for ~6 hours"
         type: boolean
@@ -43,6 +47,7 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           TEST_MESSAGE: ${{ inputs.test }}
           DUMP_DATA: ${{ inputs.dump }}
+          DUMP_INTERVAL: ${{ inputs.interval }}
           LOOP: ${{ github.event_name == 'schedule' || inputs.loop }}
         run: |
           git config user.name "gold-bot"
