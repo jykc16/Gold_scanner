@@ -12,7 +12,9 @@ TAG=🖥 MT5
 
 # Auto-trading: yes = the bot opens trades by itself (DEMO account only), no = signals only
 AUTO_TRADE=yes
+# Each signal opens 2 trades of this lot: one closes at TP1, the other runs to TP2
 LOT=0.01
+# Max signals open at the same time (each signal = 2 trades)
 MAX_OPEN=3
 # Safety: the bot refuses to trade on a REAL account unless this is yes
 ALLOW_LIVE=no

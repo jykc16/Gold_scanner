@@ -1,7 +1,7 @@
 GOLD SCANNER - MT5 VERSION (Windows PC)
 =======================================
 Same strategy as the GitHub bot, but uses LIVE prices from your broker in MetaTrader 5.
-It sends signals to Telegram and can AUTO-TRADE on a DEMO account (0.01 lot, max 3 open).
+It sends signals to Telegram and can AUTO-TRADE on a DEMO account (2 x 0.01 lot per signal, max 3 signals open).
 
 ONE-TIME SETUP (about 10 minutes)
 1. MetaTrader 5
@@ -29,9 +29,10 @@ ONE-TIME SETUP (about 10 minutes)
 AUTO-TRADING (DEMO ONLY)
 - In config.txt: AUTO_TRADE=yes, LOT=0.01, MAX_OPEN=3 (already set). AUTO_TRADE=no = signals only.
 - In MT5, turn ON the "Algo Trading" button in the top toolbar (it turns green).
-- On each new signal the bot opens a market trade with the signal's SL and TP already on the order,
-  and tells you on Telegram ("Opened SELL 0.01 lot @ ... ticket ...").
-- It skips a trade if 3 bot trades are already open, or if price has already moved past SL/TP.
+- On each new signal the bot opens 2 trades (0.01 lot each) with the same SL:
+    trade 1 closes at TP1 (1:1), trade 2 runs to TP2 (1:2).
+  When TP1 hits, the bot moves trade 2's SL to entry (checked every 10 seconds), so it can't lose.
+- It skips a signal if 3 signals are already open, or if price has already moved past SL/TP1.
 - Safety: it REFUSES to trade on a real account. Only change ALLOW_LIVE=yes after a long demo test.
 - The bot's trades are marked with comment "GoldScanner" (magic 151226). Your own manual trades are not touched.
 

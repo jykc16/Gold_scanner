@@ -107,8 +107,22 @@ def bot_positions():
     return [p for p in (mt5.positions_get(symbol=SYMBOL) or []) if p.magic == MAGIC]
 
 
+def open_signals():
+    """Number of signals with at least one trade still open (each signal = 2 trades: TP1 + TP2)."""
+    return len({p.comment.split()[0] for p in bot_positions() if p.comment.startswith("GS")})
+
+
+def send_order(sell, volume, price, sl, tp, comment, filling):
+    request = dict(action=mt5.TRADE_ACTION_DEAL, symbol=SYMBOL, volume=volume,
+                   type=mt5.ORDER_TYPE_SELL if sell else mt5.ORDER_TYPE_BUY, price=price,
+                   sl=sl, tp=tp, deviation=50, magic=MAGIC, comment=comment,
+                   type_time=mt5.ORDER_TIME_GTC, type_filling=filling)
+    return mt5.order_send(request)
+
+
 def place_trade(sig):
-    """Open a market trade for a new signal, with the signal's SL and TP on the order."""
+    """Split trade for a new signal: trade A closes at TP1, trade B runs to TP2.
+    When A hits TP1, manage_breakeven() moves B's SL to its entry."""
     if not AUTO_TRADE:
         return
     say = lambda t: _send_text(f"{TAG} · 🤖 {t}")
@@ -120,37 +134,69 @@ def place_trade(sig):
     term = mt5.terminal_info()
     if term is not None and not term.trade_allowed:
         return say("Not trading: turn ON the <b>Algo Trading</b> button in MT5.")
-    open_now = bot_positions()
-    if len(open_now) >= MAX_OPEN:
-        return say(f"Skipped: already {len(open_now)} bot trades open (max {MAX_OPEN}).")
+    n_open = open_signals()
+    if n_open >= MAX_OPEN:
+        return say(f"Skipped: already {n_open} signals open (max {MAX_OPEN}).")
 
     info = mt5.symbol_info(SYMBOL)
     tick = mt5.symbol_info_tick(SYMBOL)
     sell = sig["side"].startswith("SELL")
     price = tick.bid if sell else tick.ask
-    sl, tp = round(sig["sl"], info.digits), round(sig["tp1"], info.digits)
-    # the market may have moved since the candle closed: SL/TP must still be on the right side
+    sl = round(sig["sl"], info.digits)
+    tp1, tp2 = round(sig["tp1"], info.digits), round(sig["tp2"], info.digits)
     min_dist = (info.trade_stops_level or 0) * info.point
-    if (sell and not (sl - price > min_dist and price - tp > min_dist)) or \
-       (not sell and not (price - sl > min_dist and tp - price > min_dist)):
-        return say(f"Skipped: price {price:.2f} already too close to/past SL {sl:.2f} or TP {tp:.2f}.")
+    if (sell and not (sl - price > min_dist and price - tp1 > min_dist)) or \
+       (not sell and not (price - sl > min_dist and tp1 - price > min_dist)):
+        return say(f"Skipped: price {price:.2f} already too close to/past SL {sl:.2f} or TP1 {tp1:.2f}.")
 
     step = info.volume_step or 0.01
     volume = max(info.volume_min, round(round(LOT / step) * step, 2))
     filling = mt5.ORDER_FILLING_FOK if info.filling_mode & 1 else (
         mt5.ORDER_FILLING_IOC if info.filling_mode & 2 else mt5.ORDER_FILLING_RETURN)
-    request = dict(action=mt5.TRADE_ACTION_DEAL, symbol=SYMBOL, volume=volume,
-                   type=mt5.ORDER_TYPE_SELL if sell else mt5.ORDER_TYPE_BUY, price=price,
-                   sl=sl, tp=tp, deviation=50, magic=MAGIC, comment="GoldScanner",
-                   type_time=mt5.ORDER_TIME_GTC, type_filling=filling)
-    r = mt5.order_send(request)
-    if r is None:
-        return say(f"Order failed: {mt5.last_error()}")
-    if r.retcode != mt5.TRADE_RETCODE_DONE:
-        return say(f"Order failed: {r.retcode} {r.comment}")
-    say(f"<b>Opened {'SELL' if sell else 'BUY'} {volume} lot</b> @ {r.price:.2f}\n"
-        f"SL {sl:.2f} · TP {tp:.2f} · ticket {r.order}\n"
-        f"Bot trades open: {len(open_now) + 1}/{MAX_OPEN} · {'DEMO' if acc.trade_mode == mt5.ACCOUNT_TRADE_MODE_DEMO else 'REAL'}")
+    sid = f"GS{int(time.time()) % 100000}"
+    done = []
+    for label, tp in (("TP1", tp1), ("TP2", tp2)):
+        r = send_order(sell, volume, price, sl, tp, f"{sid} {label}", filling)
+        if r is None or r.retcode != mt5.TRADE_RETCODE_DONE:
+            err = mt5.last_error() if r is None else f"{r.retcode} {r.comment}"
+            say(f"Order {label} failed: {err}")
+        else:
+            done.append((label, r))
+    if done:
+        mode = "DEMO" if acc.trade_mode == mt5.ACCOUNT_TRADE_MODE_DEMO else "REAL"
+        lines = "\n".join(f"{lab}: ticket {r.order} @ {r.price:.2f} → TP {tp1 if lab == 'TP1' else tp2:.2f}" for lab, r in done)
+        say(f"<b>Opened {'SELL' if sell else 'BUY'} 2 × {volume} lot</b> · SL {sl:.2f}\n{lines}\n"
+            f"When TP1 hits, I move the TP2 trade's SL to entry.\nSignals open: {n_open + 1}/{MAX_OPEN} · {mode}")
+
+
+def manage_breakeven():
+    """If a signal's TP1 trade is gone (TP1 hit) but its TP2 trade is open, move the TP2 trade's SL to entry."""
+    pos = bot_positions()
+    open_ids = {p.comment.split()[0] for p in pos if p.comment.endswith("TP1")}
+    for p in pos:
+        if not p.comment.endswith("TP2"):
+            continue
+        sid = p.comment.split()[0]
+        sell = p.type == mt5.POSITION_TYPE_SELL
+        at_entry = abs(p.sl - p.price_open) < 1e-6 or (sell and p.sl <= p.price_open) or (not sell and p.sl >= p.price_open)
+        if sid in open_ids or at_entry:
+            continue
+        tick = mt5.symbol_info_tick(SYMBOL)
+        now_price = tick.ask if sell else tick.bid
+        if (sell and now_price >= p.price_open) or (not sell and now_price <= p.price_open):
+            # price already back at/through entry -> close the rest at market (breakeven-ish)
+            r = mt5.order_send(dict(action=mt5.TRADE_ACTION_DEAL, symbol=SYMBOL, volume=p.volume,
+                                    type=mt5.ORDER_TYPE_BUY if sell else mt5.ORDER_TYPE_SELL, position=p.ticket,
+                                    price=now_price, deviation=50, magic=MAGIC, comment=f"{sid} BE",
+                                    type_time=mt5.ORDER_TIME_GTC))
+            _send_text(f"{TAG} · 🤖 TP1 hit, price already back at entry → closed the TP2 trade ({p.ticket}) @ {now_price:.2f}")
+            continue
+        r = mt5.order_send(dict(action=mt5.TRADE_ACTION_SLTP, symbol=SYMBOL, position=p.ticket,
+                                sl=p.price_open, tp=p.tp))
+        if r is not None and r.retcode == mt5.TRADE_RETCODE_DONE:
+            _send_text(f"{TAG} · 🤖 TP1 hit → SL of the TP2 trade ({p.ticket}) moved to entry {p.price_open:.2f}")
+        else:
+            print("breakeven move failed:", None if r is None else (r.retcode, r.comment))
 
 
 scanner.ON_SIGNAL = place_trade
@@ -161,7 +207,8 @@ def main():
     print("Gold scanner (MT5) running. Checks 5s after every 15m candle closes. Close this window to stop.")
     acc = mt5.account_info()
     mode = "DEMO" if acc and acc.trade_mode == mt5.ACCOUNT_TRADE_MODE_DEMO else "REAL"
-    auto = (f"Auto-trading ON: {LOT} lot, max {MAX_OPEN} open" if AUTO_TRADE else "Auto-trading OFF (signals only)")
+    auto = (f"Auto-trading ON: 2 × {LOT} lot per signal (TP1 + TP2), max {MAX_OPEN} signals open"
+            if AUTO_TRADE else "Auto-trading OFF (signals only)")
     if AUTO_TRADE and mode == "REAL" and not ALLOW_LIVE:
         auto = "Auto-trading BLOCKED: real account (demo only)"
     _send_text(f"{TAG} · ✅ <b>Gold bot (MT5) started</b> on this PC · {SYMBOL} · {mode}\n{auto}")
@@ -169,9 +216,14 @@ def main():
     first = True
     while True:
         if not first:
-            now = time.time()
-            nxt = (int(now) // 900 + 1) * 900 + 5
-            time.sleep(max(1, nxt - now))
+            nxt = (int(time.time()) // 900 + 1) * 900 + 5
+            while time.time() < nxt:                  # every 10s: move SL to entry after TP1
+                if AUTO_TRADE:
+                    try:
+                        manage_breakeven()
+                    except Exception as e:
+                        print("breakeven check error:", repr(e))
+                time.sleep(max(1, min(10, nxt - time.time())))
         first = False
         try:
             if mt5.terminal_info() is None:

@@ -13,7 +13,7 @@ Step 2 (15m): two wick rejections at that line, AFTER the vertical line:
          body staying at/above it.
          Signal = as soon as the S2 candle closes (entry = its close).
    Filters: reversal only (against 1H EMA50 trend) and big box (risk > $8).
-   SL = hard stop $1 beyond the box, TP = 1:1.
+   SL = hard stop $1 beyond the box. Split trade: half at TP1 (1:1), then SL to entry, rest at TP2 (1:2).
    News filter: no new signals/trades 30 min before/after high-impact USD news (Forex Factory).
    After a signal the bot follows the trade and alerts SL / TP1 / TP2.
 Data: Twelve Data API (1 call per check; 1H is built from the 15m candles; weekend filler candles removed).
@@ -41,7 +41,8 @@ MIN_WICK = 0.10          # rejection: any visible wick through the line (>= 10% 
 PIP = 0.10               # gold: 1 pip = $0.10
 STOP_BUFFER = 1.0        # hard stop $1 beyond the R/S box
 MIN_RISK = 8.0           # only "big box" setups: entry-to-stop risk must be more than $8
-TP_RR = 1.0              # take profit at 1x the risk (1:1)
+TP_RR = 1.0              # TP1 = 1x the risk (1:1): close HALF here, move SL of the rest to entry
+TP2_RR = 2.0             # TP2 = 2x the risk (1:2): the rest closes here
 REVERSAL_ONLY = True     # only trades AGAINST the 1H trend (EMA50): SELL after a rally, BUY after a drop
 EMA_LEN = 50
 HIGHER_TOL = 0.0         # R2 <= R1 (lower high) / S2 >= S1 (higher low)
@@ -209,7 +210,7 @@ def find_sell(m15, level):
                 return dict(side="SELL 🔴", level=level, tap1=("R1", r1, m15[i1]["time"]),
                             tap2=("R2", r2, m15[i2]["time"]), zone=(level, top), entry=entry,
                             sl=top + STOP_BUFFER, tp1=entry - TP_RR * (top + STOP_BUFFER - entry),
-                            tp2=None, bar=t["time"])
+                            tp2=entry - TP2_RR * (top + STOP_BUFFER - entry), bar=t["time"])
     return None
 
 
@@ -251,7 +252,7 @@ def find_buy(m15, level):
                 return dict(side="BUY 🟢", level=level, tap1=("S1", s1, m15[i1]["time"]),
                             tap2=("S2", s2, m15[i2]["time"]), zone=(bottom, level), entry=entry,
                             sl=bottom - STOP_BUFFER, tp1=entry + TP_RR * (entry - bottom + STOP_BUFFER),
-                            tp2=None, bar=t["time"])
+                            tp2=entry + TP2_RR * (entry - bottom + STOP_BUFFER), bar=t["time"])
     return None
 
 
@@ -315,7 +316,8 @@ def format_msg(s):
         f"Rejection zone: {s['zone'][0]:.2f} – {s['zone'][1]:.2f}\n\n"
         f"Entry: <b>{s['entry']:.2f}</b>  (candle close {myt(s['bar'])} MYT)\n"
         f"SL: <b>{s['sl']:.2f}</b>  (${risk:.1f} = {risk / PIP:.0f} pips)\n"
-        f"TP: <b>{s['tp1']:.2f}</b>  (1:{TP_RR:g})\n"
+        f"TP1: <b>{s['tp1']:.2f}</b>  (1:{TP_RR:g}) → close half, move SL to entry\n"
+        f"TP2: <b>{s['tp2']:.2f}</b>  (1:{TP2_RR:g}) → close the rest\n"
         f"<i>Price feed: Twelve Data (may differ ~$1–2 from your broker) · not financial advice</i>"
     )
 
@@ -358,7 +360,7 @@ def draw_chart(m15, sig, path="signal.png"):
             ax.annotate(name, (t_index[t], price), color="#ffd600", fontsize=9, ha="center",
                         va="bottom" if sig["side"].startswith("SELL") else "top")
     for label, price, col, ls in (("Entry", sig["entry"], "white", "-"), ("SL", sig["sl"], "#ef5350", "--"),
-                                  ("TP", sig["tp1"], "#00e676", "--")):
+                                  ("TP1", sig["tp1"], "#00e676", "--"), ("TP2", sig["tp2"], "#00e676", "--")):
         ax.hlines(price, n - 12, n - 0.5, color=col, linestyle=ls, linewidth=0.9)
         ax.text(n - 0.5, price, f" {label} {price:.2f}", color=col, va="center", fontsize=8)
     ax.set_xlim(-1, n + 7)
@@ -376,26 +378,44 @@ def draw_chart(m15, sig, path="signal.png"):
 
 
 def follow_one(m15, state, t):
-    """Check one open signal: SL = stop price touched, TP = target touched. Returns True when finished."""
+    """Follow one open signal (split trade):
+    before TP1: SL touched -> loss.  TP1 touched -> half closed, SL of the rest moves to entry.
+    after TP1:  back to entry -> rest closed at breakeven.  TP2 touched -> rest closed.
+    Returns True when finished."""
     sell = t["side"] == "SELL"
     since = datetime.fromisoformat(t["bar"])
+    entry = t.get("entry", t["sl"])
     result = None
     for b in [x for x in m15 if x["time"] > since]:
-        msg = None
-        if (sell and b["high"] >= t["sl"]) or (not sell and b["low"] <= t["sl"]):
-            msg = f"❌ <b>XAUUSD {t['side']} — SL hit</b> ({t['sl']:.2f})"
-            result = "SL"
-        elif (sell and b["low"] <= t["tp1"]) or (not sell and b["high"] >= t["tp1"]):
-            msg = f"✅ <b>XAUUSD {t['side']} — TP hit</b> ({t['tp1']:.2f})"
-            result = "TP ✅"
+        msgs = []
+        hit = lambda price, up: (b["high"] >= price) if up else (b["low"] <= price)
+        if not t.get("tp1_hit"):
+            if hit(t["sl"], sell):                                     # SL first (worst case)
+                msgs.append(f"❌ <b>XAUUSD {t['side']} — SL hit</b> ({t['sl']:.2f})")
+                result = "SL ❌"
+            elif hit(t["tp1"], not sell):
+                t["tp1_hit"] = True
+                t["sl"] = entry
+                msgs.append(f"✅ <b>XAUUSD {t['side']} — TP1 hit</b> ({t['tp1']:.2f})\n"
+                            f"Half closed · move SL of the rest to entry {entry:.2f}")
+                if hit(t["tp2"], not sell):
+                    msgs.append(f"🎯 <b>XAUUSD {t['side']} — TP2 hit</b> ({t['tp2']:.2f})")
+                    result = "TP2 🎯"
+        else:
+            if hit(t["sl"], sell):
+                msgs.append(f"➖ <b>XAUUSD {t['side']} — rest closed at entry</b> ({entry:.2f})\nResult: TP1 + breakeven")
+                result = "TP1 ✅ + BE"
+            elif hit(t["tp2"], not sell):
+                msgs.append(f"🎯 <b>XAUUSD {t['side']} — TP2 hit</b> ({t['tp2']:.2f})")
+                result = "TP2 🎯"
         t["bar"] = b["time"].isoformat()
-        if msg:
+        for msg in msgs:
             send_telegram(msg + f"\n<i>{myt(b['time'])} MYT</i>")
             print(msg)
         if result:
             break
     if not result and datetime.now(timezone.utc) - datetime.fromisoformat(t["opened"]) > timedelta(hours=48):
-        result = "expired 48h"
+        result = "TP1 ✅ (rest expired 48h)" if t.get("tp1_hit") else "expired 48h"
     if result:
         for e in state.get("log", []):
             if e["opened"] == t["opened"] and e["side"] == t["side"]:
@@ -515,7 +535,7 @@ def run(state):
                 send_telegram(msg)
             state["sent"] = (sent + [key, r2key])[-60:]
             side = sig["side"].split()[0]
-            state.setdefault("actives", []).append(dict(side=side, sl=sig["sl"], tp1=sig["tp1"], tp2=sig["tp2"],
+            state.setdefault("actives", []).append(dict(side=side, entry=sig["entry"], sl=sig["sl"], tp1=sig["tp1"], tp2=sig["tp2"],
                                    bar=sig["bar"].isoformat(), opened=sig["bar"].isoformat()))
             state["log"] = (state.get("log", []) + [dict(side=side, entry=sig["entry"],
                                                           opened=sig["bar"].isoformat())])[-50:]
