@@ -36,7 +36,7 @@ TAG = cfg.get("TAG", "🖥 MT5")
 AUTO_TRADE = cfg.get("AUTO_TRADE", "no").lower() in ("yes", "y", "true", "1")
 LOT = float(cfg.get("LOT", "0.01") or 0.01)
 MAX_OPEN = int(cfg.get("MAX_OPEN", "3") or 3)          # Setup A: max signals open
-MAX_OPEN_B = int(cfg.get("MAX_OPEN_B", "1") or 1)      # Setup B: max signals open
+MAX_OPEN_B = int(cfg.get("MAX_OPEN_B", "3") or 3)      # Setup B: max signals open
 SETUP_B_ON = cfg.get("SETUP_B", "yes").lower() in ("yes", "y", "true", "1")
 ALLOW_LIVE = cfg.get("ALLOW_LIVE", "no").lower() in ("yes", "y", "true", "1")
 MAGIC = 151226                           # Setup A trades
@@ -100,6 +100,7 @@ def fetch_5m_mt5():
 # ---------- plug MT5 into the scanner ----------
 scanner.fetch_5m = fetch_5m_mt5
 scanner.SETUP_B = SETUP_B_ON
+scanner.B_MAX_OPEN = MAX_OPEN_B
 _send_text, _send_photo, _fmt = scanner.send_telegram, scanner.send_photo, scanner.format_msg
 scanner.send_telegram = lambda text: _send_text(f"{TAG} · {text}")
 scanner.send_photo = lambda path, caption: _send_photo(path, f"{TAG} · {caption}")

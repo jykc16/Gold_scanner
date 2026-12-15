@@ -17,7 +17,7 @@ Step 2 (15m): two wick rejections at that line, AFTER the vertical line:
    News filter: no new signals/trades 30 min before/after high-impact USD news (Forex Factory).
    After a signal the bot follows the trade and alerts SL / TP1 / TP2.
 Setup B (5m scalp): EMA9/21 trend + RSI14 > 50 (< 50) + pullback to EMA21 with a rejection candle.
-   SL 80 pips, TP1 100 pips (half, SL to entry), TP2 200 pips. One Setup B trade at a time.
+   SL 80 pips, TP1 100 pips (half, SL to entry), TP2 200 pips. Max 3 Setup B signals open at once.
 Data: Twelve Data 5m candles (1 call per 5-min check); 15m and 1H are built from them.
 """
 import os
@@ -57,6 +57,7 @@ B_MIN_WICK = 0.30        # rejection wick >= 30% of the candle
 B_SL = 8.0               # SL 80 pips
 B_TP1 = 10.0             # TP1 100 pips (close half, SL of the rest to entry)
 B_TP2 = 20.0             # TP2 200 pips
+B_MAX_OPEN = 3           # max Setup B signals open at the same time
 STATE_FILE = "state.json"
 NEWS_URL = "https://nfs.faireconomy.media/ff_calendar_thisweek.json"   # Forex Factory calendar
 NEWS_CURRENCIES = ("USD",)   # high-impact news for these currencies pauses the bot
@@ -647,8 +648,8 @@ def handle_signal(sig, state, now, m15, m5):
         keys = [f"{sig['side']}|{sig['level']:.2f}", f"R2|{sig['tap2'][2].isoformat()}"]
     else:
         keys = [f"B|{sig['bar'].isoformat()}"]
-        if any(t.get("setup") == "B" for t in state.get("actives", [])):
-            print("Setup B: signal ignored, a Setup B trade is still open")
+        if sum(1 for t in state.get("actives", []) if t.get("setup") == "B") >= B_MAX_OPEN:
+            print(f"Setup B: signal ignored, already {B_MAX_OPEN} Setup B trades open")
             return
     if any(k in sent for k in keys):
         print(f"Setup {setup}: already sent.")
