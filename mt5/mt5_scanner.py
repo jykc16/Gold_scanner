@@ -35,9 +35,13 @@ SYMBOL = cfg.get("SYMBOL", "XAUUSD")
 TAG = cfg.get("TAG", "🖥 MT5")
 AUTO_TRADE = cfg.get("AUTO_TRADE", "no").lower() in ("yes", "y", "true", "1")
 LOT = float(cfg.get("LOT", "0.01") or 0.01)
-MAX_OPEN = int(cfg.get("MAX_OPEN", "3") or 3)
+MAX_OPEN = int(cfg.get("MAX_OPEN", "3") or 3)          # Setup A: max signals open
+MAX_OPEN_B = int(cfg.get("MAX_OPEN_B", "1") or 1)      # Setup B: max signals open
+SETUP_B_ON = cfg.get("SETUP_B", "yes").lower() in ("yes", "y", "true", "1")
 ALLOW_LIVE = cfg.get("ALLOW_LIVE", "no").lower() in ("yes", "y", "true", "1")
-MAGIC = 151226                           # marks the bot's own trades
+MAGIC = 151226                           # Setup A trades
+MAGIC_B = 151227                         # Setup B trades
+MAGICS = (MAGIC, MAGIC_B)
 
 import MetaTrader5 as mt5   # noqa: E402
 import scanner              # noqa: E402  (same strategy file as the GitHub bot)
@@ -79,8 +83,8 @@ def server_offset():
     return _offset["sec"]
 
 
-def fetch_15m_mt5():
-    rates = mt5.copy_rates_from_pos(SYMBOL, mt5.TIMEFRAME_M15, 0, scanner.BARS_15M)
+def fetch_5m_mt5():
+    rates = mt5.copy_rates_from_pos(SYMBOL, mt5.TIMEFRAME_M5, 0, 5000)
     if rates is None or len(rates) == 0:
         raise RuntimeError(f"MT5 gave no candles: {mt5.last_error()}")
     off = server_offset()
@@ -94,28 +98,32 @@ def fetch_15m_mt5():
 
 
 # ---------- plug MT5 into the scanner ----------
-scanner.fetch_15m = fetch_15m_mt5
+scanner.fetch_5m = fetch_5m_mt5
+scanner.SETUP_B = SETUP_B_ON
 _send_text, _send_photo, _fmt = scanner.send_telegram, scanner.send_photo, scanner.format_msg
 scanner.send_telegram = lambda text: _send_text(f"{TAG} · {text}")
 scanner.send_photo = lambda path, caption: _send_photo(path, f"{TAG} · {caption}")
-scanner.format_msg = lambda s: _fmt(s).replace("Twelve Data (may differ ~$1–2 from your broker)",
-                                                 "MT5 live (your broker)")
+_fmt_b = scanner.format_msg_b
+_feed = lambda txt: txt.replace("Twelve Data (may differ ~$1–2 from your broker)", "MT5 live (your broker)")
+scanner.format_msg = lambda s: _feed(_fmt(s))
+scanner.format_msg_b = lambda s: _feed(_fmt_b(s))
 
 
 # ---------- auto-trading (demo) ----------
-def bot_positions():
-    return [p for p in (mt5.positions_get(symbol=SYMBOL) or []) if p.magic == MAGIC]
+def bot_positions(magic=None):
+    keep = MAGICS if magic is None else (magic,)
+    return [p for p in (mt5.positions_get(symbol=SYMBOL) or []) if p.magic in keep]
 
 
-def open_signals():
-    """Number of signals with at least one trade still open (each signal = 2 trades: TP1 + TP2)."""
-    return len({p.comment.split()[0] for p in bot_positions() if p.comment.startswith("GS")})
+def open_signals(magic):
+    """Number of signals of one setup with at least one trade still open (each signal = 2 trades)."""
+    return len({p.comment.split()[0] for p in bot_positions(magic) if p.comment.startswith("G")})
 
 
-def send_order(sell, volume, price, sl, tp, comment, filling):
+def send_order(sell, volume, price, sl, tp, comment, filling, magic=MAGIC):
     request = dict(action=mt5.TRADE_ACTION_DEAL, symbol=SYMBOL, volume=volume,
                    type=mt5.ORDER_TYPE_SELL if sell else mt5.ORDER_TYPE_BUY, price=price,
-                   sl=sl, tp=tp, deviation=50, magic=MAGIC, comment=comment,
+                   sl=sl, tp=tp, deviation=50, magic=magic, comment=comment,
                    type_time=mt5.ORDER_TIME_GTC, type_filling=filling)
     return mt5.order_send(request)
 
@@ -134,9 +142,12 @@ def place_trade(sig):
     term = mt5.terminal_info()
     if term is not None and not term.trade_allowed:
         return say("Not trading: turn ON the <b>Algo Trading</b> button in MT5.")
-    n_open = open_signals()
-    if n_open >= MAX_OPEN:
-        return say(f"Skipped: already {n_open} signals open (max {MAX_OPEN}).")
+    setup = sig.get("setup", "A")
+    magic, limit = (MAGIC, MAX_OPEN) if setup == "A" else (MAGIC_B, MAX_OPEN_B)
+    say = lambda t: _send_text(f"{TAG} · 🤖 [Setup {setup}] {t}")
+    n_open = open_signals(magic)
+    if n_open >= limit:
+        return say(f"Skipped: already {n_open} Setup {setup} signals open (max {limit}).")
 
     info = mt5.symbol_info(SYMBOL)
     tick = mt5.symbol_info_tick(SYMBOL)
@@ -153,10 +164,10 @@ def place_trade(sig):
     volume = max(info.volume_min, round(round(LOT / step) * step, 2))
     filling = mt5.ORDER_FILLING_FOK if info.filling_mode & 1 else (
         mt5.ORDER_FILLING_IOC if info.filling_mode & 2 else mt5.ORDER_FILLING_RETURN)
-    sid = f"GS{int(time.time()) % 100000}"
+    sid = f"G{setup}{int(time.time()) % 100000}"
     done = []
     for label, tp in (("TP1", tp1), ("TP2", tp2)):
-        r = send_order(sell, volume, price, sl, tp, f"{sid} {label}", filling)
+        r = send_order(sell, volume, price, sl, tp, f"{sid} {label}", filling, magic)
         if r is None or r.retcode != mt5.TRADE_RETCODE_DONE:
             err = mt5.last_error() if r is None else f"{r.retcode} {r.comment}"
             say(f"Order {label} failed: {err}")
@@ -166,7 +177,7 @@ def place_trade(sig):
         mode = "DEMO" if acc.trade_mode == mt5.ACCOUNT_TRADE_MODE_DEMO else "REAL"
         lines = "\n".join(f"{lab}: ticket {r.order} @ {r.price:.2f} → TP {tp1 if lab == 'TP1' else tp2:.2f}" for lab, r in done)
         say(f"<b>Opened {'SELL' if sell else 'BUY'} 2 × {volume} lot</b> · SL {sl:.2f}\n{lines}\n"
-            f"When TP1 hits, I move the TP2 trade's SL to entry.\nSignals open: {n_open + 1}/{MAX_OPEN} · {mode}")
+            f"When TP1 hits, I move the TP2 trade's SL to entry.\nSetup {setup} signals open: {n_open + 1}/{limit} · {mode}")
 
 
 def manage_breakeven():
@@ -187,7 +198,7 @@ def manage_breakeven():
             # price already back at/through entry -> close the rest at market (breakeven-ish)
             r = mt5.order_send(dict(action=mt5.TRADE_ACTION_DEAL, symbol=SYMBOL, volume=p.volume,
                                     type=mt5.ORDER_TYPE_BUY if sell else mt5.ORDER_TYPE_SELL, position=p.ticket,
-                                    price=now_price, deviation=50, magic=MAGIC, comment=f"{sid} BE",
+                                    price=now_price, deviation=50, magic=p.magic, comment=f"{sid} BE",
                                     type_time=mt5.ORDER_TIME_GTC))
             _send_text(f"{TAG} · 🤖 TP1 hit, price already back at entry → closed the TP2 trade ({p.ticket}) @ {now_price:.2f}")
             continue
@@ -204,10 +215,11 @@ scanner.ON_SIGNAL = place_trade
 
 def main():
     connect()
-    print("Gold scanner (MT5) running. Checks 5s after every 15m candle closes. Close this window to stop.")
+    print("Gold scanner (MT5) running. Checks 5s after every 5m candle closes. Close this window to stop.")
     acc = mt5.account_info()
     mode = "DEMO" if acc and acc.trade_mode == mt5.ACCOUNT_TRADE_MODE_DEMO else "REAL"
-    auto = (f"Auto-trading ON: 2 × {LOT} lot per signal (TP1 + TP2), max {MAX_OPEN} signals open"
+    auto = (f"Auto-trading ON: 2 × {LOT} lot per signal (TP1 + TP2) · Setup A max {MAX_OPEN} open"
+            f" · Setup B {'max ' + str(MAX_OPEN_B) + ' open' if SETUP_B_ON else 'OFF'}"
             if AUTO_TRADE else "Auto-trading OFF (signals only)")
     if AUTO_TRADE and mode == "REAL" and not ALLOW_LIVE:
         auto = "Auto-trading BLOCKED: real account (demo only)"
@@ -216,7 +228,7 @@ def main():
     first = True
     while True:
         if not first:
-            nxt = (int(time.time()) // 900 + 1) * 900 + 5
+            nxt = (int(time.time()) // 300 + 1) * 300 + 5
             while time.time() < nxt:                  # every 10s: move SL to entry after TP1
                 if AUTO_TRADE:
                     try:

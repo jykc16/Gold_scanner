@@ -16,7 +16,9 @@ Step 2 (15m): two wick rejections at that line, AFTER the vertical line:
    SL = hard stop $1 beyond the box. Split trade: half at TP1 (1:1), then SL to entry, rest at TP2 (1:2).
    News filter: no new signals/trades 30 min before/after high-impact USD news (Forex Factory).
    After a signal the bot follows the trade and alerts SL / TP1 / TP2.
-Data: Twelve Data API (1 call per check; 1H is built from the 15m candles; weekend filler candles removed).
+Setup B (5m scalp): EMA9/21 trend + RSI14 > 50 (< 50) + pullback to EMA21 with a rejection candle.
+   SL 80 pips, TP1 100 pips (half, SL to entry), TP2 200 pips. One Setup B trade at a time.
+Data: Twelve Data 5m candles (1 call per 5-min check); 15m and 1H are built from them.
 """
 import os
 import json
@@ -47,6 +49,14 @@ REVERSAL_ONLY = True     # only trades AGAINST the 1H trend (EMA50): SELL after 
 EMA_LEN = 50
 HIGHER_TOL = 0.0         # R2 <= R1 (lower high) / S2 >= S1 (higher low)
 ARRIVAL_TOL = 2.0        # 1H candle "arrives" at the line when it gets within $2 of it
+# ---- Setup B: EMA 9/21 + RSI 14 pullback on 5m (scalping) ----
+SETUP_B = True
+B_EMA_FAST, B_EMA_SLOW, B_RSI = 9, 21, 14
+B_TOUCH_TOL = 0.5        # $: candle low (BUY) / high (SELL) must reach within $0.5 of EMA21
+B_MIN_WICK = 0.30        # rejection wick >= 30% of the candle
+B_SL = 8.0               # SL 80 pips
+B_TP1 = 10.0             # TP1 100 pips (close half, SL of the rest to entry)
+B_TP2 = 20.0             # TP2 200 pips
 STATE_FILE = "state.json"
 NEWS_URL = "https://nfs.faireconomy.media/ff_calendar_thisweek.json"   # Forex Factory calendar
 NEWS_CURRENCIES = ("USD",)   # high-impact news for these currencies pauses the bot
@@ -55,12 +65,12 @@ ON_SIGNAL = None         # optional hook (MT5 auto-trading): called with each NE
 
 
 # ---------------- Data ----------------
-def fetch_15m():
+def fetch_5m():
+    """5-minute candles (about 17 days). Setup A uses 15m candles built from these."""
     r = requests.get(
         "https://api.twelvedata.com/time_series",
-        params={"symbol": SYMBOL, "interval": os.environ.get("DUMP_INTERVAL") or "15min",
-                "outputsize": 5000 if os.environ.get("DUMP_DATA") == "true" else BARS_15M,
-                "timezone": "UTC", "order": "ASC",
+        params={"symbol": SYMBOL, "interval": os.environ.get("DUMP_INTERVAL") or "5min",
+                "outputsize": 5000, "timezone": "UTC", "order": "ASC",
                 "apikey": os.environ["TWELVEDATA_API_KEY"]},
         timeout=30,
     )
@@ -73,6 +83,24 @@ def fetch_15m():
         "low": float(v["low"]), "close": float(v["close"]),
     } for v in data["values"]
         if market_open(datetime.strptime(v["datetime"], "%Y-%m-%d %H:%M:%S"))]
+
+
+def to_15m(bars):
+    out = {}
+    for b in bars:
+        k = b["time"].replace(minute=b["time"].minute // 15 * 15)
+        if k not in out:
+            out[k] = dict(b, time=k)
+        else:
+            o = out[k]
+            o["high"] = max(o["high"], b["high"])
+            o["low"] = min(o["low"], b["low"])
+            o["close"] = b["close"]
+    return [out[k] for k in sorted(out)]
+
+
+def fetch_15m():
+    return to_15m(fetch_5m())
 
 
 def market_open(t):
@@ -281,6 +309,55 @@ def scan(bars):
     return None
 
 
+# ---------------- Setup B: EMA 9/21 + RSI pullback (5m) ----------------
+def ema_list(vals, n):
+    out, e = [], None
+    for v in vals:
+        e = v if e is None else e + (v - e) * 2 / (n + 1)
+        out.append(e)
+    return out
+
+
+def rsi_list(vals, n=14):
+    out, g, l = [50.0] * len(vals), 0.0, 0.0
+    for i in range(1, len(vals)):
+        d = vals[i] - vals[i - 1]
+        up, dn = max(d, 0), max(-d, 0)
+        if i <= n:
+            g += up / n
+            l += dn / n
+        else:
+            g = (g * (n - 1) + up) / n
+            l = (l * (n - 1) + dn) / n
+        out[i] = 100 - 100 / (1 + g / l) if l > 0 else 100.0
+    return out
+
+
+def scan_b(bars5):
+    """BUY: EMA9 > EMA21, close > EMA21, RSI > 50, candle dips to EMA21 and closes green with a lower wick.
+    SELL: mirror. Entry = close of that 5m candle, SL 80 pips, TP1 100 pips, TP2 200 pips."""
+    now = datetime.now(timezone.utc)
+    m5 = [b for b in bars5 if (now - b["time"]).total_seconds() >= 5 * 60]   # closed 5m candles only
+    if len(m5) < 100 or m5[-1]["time"].weekday() == 6:
+        return None
+    closes = [b["close"] for b in m5]
+    e9, e21, r = ema_list(closes, B_EMA_FAST)[-1], ema_list(closes, B_EMA_SLOW)[-1], rsi_list(closes, B_RSI)[-1]
+    b = m5[-1]
+    up = e9 > e21 and b["close"] > e21 and r > 50
+    dn = e9 < e21 and b["close"] < e21 and r < 50
+    side = None
+    if up and b["low"] <= e21 + B_TOUCH_TOL and b["close"] > b["open"] and (body_lo(b) - b["low"]) / rng(b) >= B_MIN_WICK:
+        side = "BUY 🟢"
+    elif dn and b["high"] >= e21 - B_TOUCH_TOL and b["close"] < b["open"] and (b["high"] - body_hi(b)) / rng(b) >= B_MIN_WICK:
+        side = "SELL 🔴"
+    if not side:
+        return None
+    e, sell = b["close"], side.startswith("SELL")
+    k = -1 if sell else 1
+    return dict(setup="B", side=side, entry=e, sl=e - k * B_SL, tp1=e + k * B_TP1, tp2=e + k * B_TP2,
+                bar=b["time"], ema9=e9, ema21=e21, rsi=r)
+
+
 # ---------------- Telegram + state ----------------
 def myt(t):
     return (t + timedelta(hours=8)).strftime("%d %b %H:%M")
@@ -309,6 +386,7 @@ def format_msg(s):
     n2, p2, t2 = s["tap2"]
     kind = "Resistance" if s["side"].startswith("SELL") else "Support"
     return (
+        f"<b>Setup A · 1H line</b>\n"
         f"<b>XAUUSD {s['side']}</b>  (reversal · big box)\n"
         f"Fresh 1H {kind}: <b>{s['level']:.2f}</b>\n"
         f"15m {n1}: {p1:.2f} ({myt(t1)})\n"
@@ -320,6 +398,58 @@ def format_msg(s):
         f"TP2: <b>{s['tp2']:.2f}</b>  (1:{TP2_RR:g}) → close the rest\n"
         f"<i>Price feed: Twelve Data (may differ ~$1–2 from your broker) · not financial advice</i>"
     )
+
+
+def format_msg_b(s):
+    return (
+        f"<b>Setup B · EMA pullback (5m scalp)</b>\n"
+        f"<b>XAUUSD {s['side']}</b>\n"
+        f"EMA9 {s['ema9']:.2f} {'>' if s['side'].startswith('BUY') else '<'} EMA21 {s['ema21']:.2f} · RSI {s['rsi']:.0f}\n"
+        f"Pullback to EMA21 + rejection candle\n\n"
+        f"Entry: <b>{s['entry']:.2f}</b>  (5m candle close {myt(s['bar'])} MYT)\n"
+        f"SL: <b>{s['sl']:.2f}</b>  (80 pips)\n"
+        f"TP1: <b>{s['tp1']:.2f}</b>  (100 pips) → close half, move SL to entry\n"
+        f"TP2: <b>{s['tp2']:.2f}</b>  (200 pips) → close the rest\n"
+        f"<i>Price feed: Twelve Data (may differ ~$1–2 from your broker) · not financial advice</i>"
+    )
+
+
+def draw_chart_b(m5, sig, path="signal.png"):
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from matplotlib.patches import Rectangle
+    closes = [b["close"] for b in m5]
+    e9, e21 = ema_list(closes, B_EMA_FAST), ema_list(closes, B_EMA_SLOW)
+    bars, e9, e21 = m5[-60:], e9[-60:], e21[-60:]
+    fig, ax = plt.subplots(figsize=(8, 5), dpi=120)
+    fig.patch.set_facecolor("#111")
+    ax.set_facecolor("#111")
+    for i, b in enumerate(bars):
+        col = "#26a69a" if b["close"] >= b["open"] else "#ef5350"
+        ax.vlines(i, b["low"], b["high"], color=col, linewidth=1)
+        ax.add_patch(Rectangle((i - 0.35, min(b["open"], b["close"])), 0.7,
+                               max(abs(b["close"] - b["open"]), 0.05), color=col))
+    n = len(bars)
+    ax.plot(range(n), e9, color="#ffd600", linewidth=1, label="EMA 9")
+    ax.plot(range(n), e21, color="#2962ff", linewidth=1.3, label="EMA 21")
+    for label, price, col, ls in (("Entry", sig["entry"], "white", "-"), ("SL", sig["sl"], "#ef5350", "--"),
+                                  ("TP1", sig["tp1"], "#00e676", "--"), ("TP2", sig["tp2"], "#00e676", "--")):
+        ax.hlines(price, n - 12, n - 0.5, color=col, linestyle=ls, linewidth=0.9)
+        ax.text(n - 0.5, price, f" {label} {price:.2f}", color=col, va="center", fontsize=8)
+    ax.set_xlim(-1, n + 7)
+    ticks = list(range(0, n, 12))
+    ax.set_xticks(ticks)
+    ax.set_xticklabels([myt(bars[i]["time"])[-5:] for i in ticks], color="#aaa", fontsize=8)
+    ax.tick_params(axis="y", colors="#aaa", labelsize=8)
+    for sp in ax.spines.values():
+        sp.set_color("#333")
+    ax.legend(loc="upper left", fontsize=8, facecolor="#111", labelcolor="white", edgecolor="#333")
+    ax.set_title(f"Setup B · XAUUSD 5m — {sig['side'].split()[0]} (MYT)", color="white", fontsize=10)
+    fig.tight_layout()
+    fig.savefig(path, facecolor=fig.get_facecolor())
+    plt.close(fig)
+    return path
 
 
 def send_photo(png_path, caption):
@@ -370,7 +500,7 @@ def draw_chart(m15, sig, path="signal.png"):
     ax.tick_params(axis="y", colors="#aaa", labelsize=8)
     for sp in ax.spines.values():
         sp.set_color("#333")
-    ax.set_title(f"XAUUSD 15m — {sig['side'].split()[0]} setup (MYT)", color="white", fontsize=10)
+    ax.set_title(f"Setup A · XAUUSD 15m — {sig['side'].split()[0]} (MYT)", color="white", fontsize=10)
     fig.tight_layout()
     fig.savefig(path, facecolor=fig.get_facecolor())
     plt.close(fig)
@@ -385,28 +515,29 @@ def follow_one(m15, state, t):
     sell = t["side"] == "SELL"
     since = datetime.fromisoformat(t["bar"])
     entry = t.get("entry", t["sl"])
+    tag = f"[Setup {t.get('setup', 'A')}] "
     result = None
     for b in [x for x in m15 if x["time"] > since]:
         msgs = []
         hit = lambda price, up: (b["high"] >= price) if up else (b["low"] <= price)
         if not t.get("tp1_hit"):
             if hit(t["sl"], sell):                                     # SL first (worst case)
-                msgs.append(f"❌ <b>XAUUSD {t['side']} — SL hit</b> ({t['sl']:.2f})")
+                msgs.append(f"❌ {tag}<b>XAUUSD {t['side']} — SL hit</b> ({t['sl']:.2f})")
                 result = "SL ❌"
             elif hit(t["tp1"], not sell):
                 t["tp1_hit"] = True
                 t["sl"] = entry
-                msgs.append(f"✅ <b>XAUUSD {t['side']} — TP1 hit</b> ({t['tp1']:.2f})\n"
+                msgs.append(f"✅ {tag}<b>XAUUSD {t['side']} — TP1 hit</b> ({t['tp1']:.2f})\n"
                             f"Half closed · move SL of the rest to entry {entry:.2f}")
                 if hit(t["tp2"], not sell):
-                    msgs.append(f"🎯 <b>XAUUSD {t['side']} — TP2 hit</b> ({t['tp2']:.2f})")
+                    msgs.append(f"🎯 {tag}<b>XAUUSD {t['side']} — TP2 hit</b> ({t['tp2']:.2f})")
                     result = "TP2 🎯"
         else:
             if hit(t["sl"], sell):
-                msgs.append(f"➖ <b>XAUUSD {t['side']} — rest closed at entry</b> ({entry:.2f})\nResult: TP1 + breakeven")
+                msgs.append(f"➖ {tag}<b>XAUUSD {t['side']} — rest closed at entry</b> ({entry:.2f})\nResult: TP1 + breakeven")
                 result = "TP1 ✅ + BE"
             elif hit(t["tp2"], not sell):
-                msgs.append(f"🎯 <b>XAUUSD {t['side']} — TP2 hit</b> ({t['tp2']:.2f})")
+                msgs.append(f"🎯 {tag}<b>XAUUSD {t['side']} — TP2 hit</b> ({t['tp2']:.2f})")
                 result = "TP2 🎯"
         t["bar"] = b["time"].isoformat()
         for msg in msgs:
@@ -418,7 +549,7 @@ def follow_one(m15, state, t):
         result = "TP1 ✅ (rest expired 48h)" if t.get("tp1_hit") else "expired 48h"
     if result:
         for e in state.get("log", []):
-            if e["opened"] == t["opened"] and e["side"] == t["side"]:
+            if e["opened"] == t["opened"] and e["side"] == t["side"] and e.get("setup", "A") == t.get("setup", "A"):
                 e["result"] = result
         return True
     return False
@@ -439,9 +570,18 @@ def daily_summary(state, now):
     since = state.get("summary_since")
     entries = [e for e in state.get("log", []) if not since or e["opened"] > since]
     if entries:
-        lines = [f"• {myt(datetime.fromisoformat(e['opened']))} {e['side']} @ {e['entry']:.2f} → "
-                 f"{e.get('result', 'still open')}" for e in entries]
-        body = "\n".join(lines)
+        parts = []
+        for setup, name in (("A", "Setup A · 1H line"), ("B", "Setup B · EMA pullback")):
+            es = [e for e in entries if e.get("setup", "A") == setup]
+            if not es:
+                parts.append(f"<b>{name}</b>: no signals")
+                continue
+            wins = sum(1 for e in es if "TP" in e.get("result", ""))
+            losses = sum(1 for e in es if "SL" in e.get("result", ""))
+            lines = [f"• {myt(datetime.fromisoformat(e['opened']))} {e['side']} @ {e['entry']:.2f} → "
+                     f"{e.get('result', 'still open')}" for e in es]
+            parts.append(f"<b>{name}</b>: {len(es)} signals · {wins} reached TP1 · {losses} SL\n" + "\n".join(lines))
+        body = "\n\n".join(parts)
     else:
         body = "No setups since the last summary."
     today_news = [f"• {myt(t)[-5:]} {title}" for t, title in high_impact_news()
@@ -455,15 +595,15 @@ def daily_summary(state, now):
 
 
 def fetch_fresh():
-    """Fetch candles; if the candle that just closed isn't published yet, re-check every 20s (max ~2 min)."""
+    """Fetch 5m candles; if the 5m candle that just closed isn't published yet, re-check every 20s (max 1 min)."""
     import time
-    for attempt in range(6):                 # max ~2 min of re-checks (keeps Twelve Data credits safe)
-        bars = fetch_15m()
+    for attempt in range(3):                 # max ~1 min of re-checks (keeps Twelve Data credits safe)
+        bars = fetch_5m()
         now = datetime.now(timezone.utc)
-        expected = now.replace(second=0, microsecond=0) - timedelta(minutes=now.minute % 15 + 15)
-        closed = [b for b in bars if (now - b["time"]).total_seconds() >= 15 * 60]
+        expected = now.replace(second=0, microsecond=0) - timedelta(minutes=now.minute % 5 + 5)
+        closed = [b for b in bars if (now - b["time"]).total_seconds() >= 5 * 60]
         if not closed or closed[-1]["time"] >= expected or not market_open(expected.replace(tzinfo=None)):
-            print(f"latest closed candle {closed[-1]['time'] if closed else None} (attempt {attempt + 1})")
+            print(f"latest closed 5m candle {closed[-1]['time'] if closed else None} (attempt {attempt + 1})")
             return bars
         time.sleep(20)
     print("latest candle still missing after retries; using what we have")
@@ -499,64 +639,84 @@ def news_block(t):
     return None
 
 
+def handle_signal(sig, state, now, m15, m5):
+    """Send a NEW signal once (news filter, chart, follow-up, auto-trade hook)."""
+    setup = sig.get("setup", "A")
+    sent = state.get("sent", [])
+    if setup == "A":
+        keys = [f"{sig['side']}|{sig['level']:.2f}", f"R2|{sig['tap2'][2].isoformat()}"]
+    else:
+        keys = [f"B|{sig['bar'].isoformat()}"]
+        if any(t.get("setup") == "B" for t in state.get("actives", [])):
+            print("Setup B: signal ignored, a Setup B trade is still open")
+            return
+    if any(k in sent for k in keys):
+        print(f"Setup {setup}: already sent.")
+        return
+    blocked = news_block(now)
+    if blocked:
+        et, title = blocked
+        send_telegram(f"⏸ <b>Setup {setup} · XAUUSD {sig['side']} skipped</b>\nHigh-impact news: {title} at "
+                      f"{myt(et)} MYT\n<i>No trades {NEWS_MINUTES} min before/after big news</i>")
+        state["sent"] = (sent + keys)[-80:]
+        print("skipped for news:", title)
+        return
+    tf = 15 if setup == "A" else 5
+    delay = int((now - (sig["bar"] + timedelta(minutes=tf))).total_seconds())
+    msg = (format_msg(sig) if setup == "A" else format_msg_b(sig)) + f"\n<i>Sent {delay}s after the candle closed</i>"
+    try:
+        send_photo(draw_chart(m15, sig) if setup == "A" else draw_chart_b(m5, sig), msg)
+    except Exception as e:                          # chart failed -> still send the text
+        print("chart failed:", e)
+        send_telegram(msg)
+    state["sent"] = (sent + keys)[-80:]
+    side = sig["side"].split()[0]
+    state.setdefault("actives", []).append(dict(setup=setup, side=side, entry=sig["entry"], sl=sig["sl"],
+                                                tp1=sig["tp1"], tp2=sig["tp2"], bar=sig["bar"].isoformat(),
+                                                opened=sig["bar"].isoformat()))
+    state["log"] = (state.get("log", []) + [dict(setup=setup, side=side, entry=sig["entry"],
+                                                  opened=sig["bar"].isoformat())])[-80:]
+    print("Signal sent:\n" + msg)
+    if ON_SIGNAL:
+        try:
+            ON_SIGNAL(sig)
+        except Exception as e:
+            print("auto-trade error:", repr(e))
+            send_telegram(f"⚠️ Auto-trade error: <code>{str(e)[:300]}</code>")
+
+
 def run(state):
-    bars = fetch_fresh()
+    bars5 = fetch_fresh()
     now = datetime.now(timezone.utc)
-    m15 = [b for b in bars if (now - b["time"]).total_seconds() >= 15 * 60]
     if os.environ.get("DUMP_DATA") == "true":
         print("CSV_START")
-        for b in bars:
+        for b in bars5:
             print(f"{b['time'].isoformat()},{b['open']},{b['high']},{b['low']},{b['close']}")
         print("CSV_END")
         return
+    m5 = [b for b in bars5 if (now - b["time"]).total_seconds() >= 5 * 60]
+    bars15 = to_15m(bars5)
+    m15 = [b for b in bars15 if (now - b["time"]).total_seconds() >= 15 * 60]
     h1c = [b for b in to_1h(m15) if b["time"] + timedelta(hours=1) <= now]
     print("1H lines now: resistance=%s support=%s" % h1_levels(h1c))
-    follow_trade(m15, state)
+    follow_trade(m5, state)                    # follow open trades on 5m candles (both setups)
 
-    sig = scan(bars)
-    if sig:
-        key = f"{sig['side']}|{sig['level']:.2f}"          # one signal per 1H line
-        sent = state.get("sent", [])
-        r2key = f"R2|{sig['tap2'][2].isoformat()}"
-        blocked = news_block(now) if key not in sent and r2key not in sent else None
-        if blocked:
-            et, title = blocked
-            send_telegram(f"⏸ <b>XAUUSD {sig['side']} setup skipped</b>\nHigh-impact news: {title} at "
-                          f"{myt(et)} MYT\n<i>No trades {NEWS_MINUTES} min before/after big news</i>")
-            state["sent"] = (sent + [key, r2key])[-60:]
-            print("skipped for news:", title)
-        elif key not in sent and r2key not in sent:
-            delay = int((now - (sig["bar"] + timedelta(minutes=15))).total_seconds())
-            msg = format_msg(sig) + f"\n<i>Sent {delay}s after the candle closed</i>"
-            try:
-                send_photo(draw_chart(m15, sig), msg)
-            except Exception as e:                          # chart failed -> still send the text
-                print("chart failed:", e)
-                send_telegram(msg)
-            state["sent"] = (sent + [key, r2key])[-60:]
-            side = sig["side"].split()[0]
-            state.setdefault("actives", []).append(dict(side=side, entry=sig["entry"], sl=sig["sl"], tp1=sig["tp1"], tp2=sig["tp2"],
-                                   bar=sig["bar"].isoformat(), opened=sig["bar"].isoformat()))
-            state["log"] = (state.get("log", []) + [dict(side=side, entry=sig["entry"],
-                                                          opened=sig["bar"].isoformat())])[-50:]
-            print("Signal sent:\n" + msg)
-            if ON_SIGNAL:
-                try:
-                    ON_SIGNAL(sig)
-                except Exception as e:
-                    print("auto-trade error:", repr(e))
-                    send_telegram(f"⚠️ Auto-trade error: <code>{str(e)[:300]}</code>")
-        else:
-            print("Already sent.")
-    else:
+    sig_a = scan(bars15)
+    if sig_a:
+        sig_a["setup"] = "A"
+        handle_signal(sig_a, state, now, m15, m5)
+    sig_b = scan_b(bars5) if SETUP_B else None
+    if sig_b:
+        handle_signal(sig_b, state, now, m15, m5)
+    if not sig_a and not sig_b:
         print("No signal.")
     daily_summary(state, now)
 
 
 def main():
     if os.environ.get("TEST_MESSAGE") == "true":
-        bars = fetch_15m()
-        send_telegram(f"✅ <b>Gold bot connected</b>\nLatest XAUUSD 15m close: {bars[-1]['close']:.2f}\n"
+        bars = fetch_5m()
+        send_telegram(f"✅ <b>Gold bot connected</b>\nLatest XAUUSD 5m close: {bars[-1]['close']:.2f}\n"
                       f"Scanner is running. You'll get a message here when a setup appears.")
         print("Test message sent.")
         return

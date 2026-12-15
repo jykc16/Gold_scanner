@@ -14,8 +14,11 @@ TAG=🖥 MT5
 AUTO_TRADE=yes
 # Each signal opens 2 trades of this lot: one closes at TP1, the other runs to TP2
 LOT=0.01
-# Max signals open at the same time (each signal = 2 trades)
+# Setup A (1H line): max signals open at the same time (each signal = 2 trades)
 MAX_OPEN=3
+# Setup B (EMA pullback 5m scalp): yes/no, and max signals open at the same time
+SETUP_B=yes
+MAX_OPEN_B=1
 # Safety: the bot refuses to trade on a REAL account unless this is yes
 ALLOW_LIVE=no
 

@@ -16,9 +16,9 @@ on:
       interval:
         description: "Candle size for the data dump (5min, 15min, 1h)"
         type: string
-        default: "15min"
+        default: "5min"
       loop:
-        description: "Keep scanning every 15 min for ~6 hours"
+        description: "Keep scanning every 5 min for ~6 hours"
         type: boolean
         default: false
 
@@ -78,7 +78,7 @@ jobs:
             python scanner.py || echo "scanner error (will retry next candle)"
             save_state
             now=$(date +%s)
-            next=$(( (now / 900 + 1) * 900 + 40 ))   # 40s after the next 15m candle closes
+            next=$(( (now / 300 + 1) * 300 + 40 ))   # 40s after the next 5m candle closes
             [ $next -ge $end ] && break
             sleep $(( next - now ))
           done

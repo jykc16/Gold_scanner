@@ -32,7 +32,10 @@ AUTO-TRADING (DEMO ONLY)
 - On each new signal the bot opens 2 trades (0.01 lot each) with the same SL:
     trade 1 closes at TP1 (1:1), trade 2 runs to TP2 (1:2).
   When TP1 hits, the bot moves trade 2's SL to entry (checked every 10 seconds), so it can't lose.
-- It skips a signal if 3 signals are already open, or if price has already moved past SL/TP1.
+- It skips a signal if 3 Setup A signals (or 1 Setup B signal) are already open,
+  or if price has already moved past SL/TP1.
+- Two setups run together: Setup A (1H line + R1/R2 or S1/S2) and Setup B (EMA 9/21 + RSI pullback, 5m scalp).
+  Each message says which setup it is. SETUP_B=no in config.txt turns Setup B off.
 - Safety: it REFUSES to trade on a real account. Only change ALLOW_LIVE=yes after a long demo test.
 - The bot's trades are marked with comment "GoldScanner" (magic 151226). Your own manual trades are not touched.
 
