@@ -361,6 +361,14 @@ def manage_grid():
         first = pos[0].price_open
         g = {"open": True, "side": "SELL" if sell else "BUY", "first": first, "layers": len(pos),
              "stop": pos[0].sl, "started": int(getattr(pos[0], "time", time.time()))}
+    # hard stop switched off -> remove any stop left on open grid trades (e.g. from an older version)
+    if not GRID_HARD_STOP and any(p.sl for p in pos):
+        for p in pos:
+            if p.sl:
+                mt5.order_send(dict(action=mt5.TRADE_ACTION_SLTP, symbol=SYMBOL, position=p.ticket, sl=0.0, tp=p.tp))
+        g["stop"] = None
+        save_grid_state(g)
+        say(f"Removed the hard stop from {len(pos)} open grid trade(s) (GRID_HARD_STOP=no). TP stays.")
     # trend-flip cut: basket deep enough and the 1H trend turned against it -> close everything
     if len(pos) >= GRID_CUT_LAYERS:
         tr = grid_trend()
@@ -381,7 +389,7 @@ def manage_grid():
     nxt = last + GRID_GAP if sell else last - GRID_GAP
     if len(pos) < len(GRID_LOTS) and ((sell and price >= nxt) or (not sell and price <= nxt)):
         k = len(pos)
-        grid_send(sell, GRID_LOTS[k], g.get("stop") or 0.0, pos[0].tp, f"GG L{k + 1}")
+        grid_send(sell, GRID_LOTS[k], (g.get("stop") or 0.0) if GRID_HARD_STOP else 0.0, pos[0].tp, f"GG L{k + 1}")
         pos = sorted([p for p in (mt5.positions_get(symbol=SYMBOL) or []) if p.magic == MAGIC_G],
                      key=lambda p: (getattr(p, "time_msc", 0), p.ticket))
         vol = sum(p.volume for p in pos)
@@ -390,7 +398,8 @@ def manage_grid():
         info = mt5.symbol_info(SYMBOL)
         for p in pos:                                           # same basket TP on every layer
             mt5.order_send(dict(action=mt5.TRADE_ACTION_SLTP, symbol=SYMBOL, position=p.ticket,
-                                sl=round(g.get("stop") or 0.0, info.digits), tp=round(tp, info.digits)))
+                                sl=round((g.get("stop") or 0.0) if GRID_HARD_STOP else 0.0, info.digits),
+                                tp=round(tp, info.digits)))
         g["layers"] = len(pos)
         save_grid_state(g)
         cut_txt = (f"⚠️ trend-flip cut now ACTIVE ({len(pos)} layers)" if len(pos) >= GRID_CUT_LAYERS
