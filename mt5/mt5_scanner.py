@@ -47,6 +47,8 @@ GRID_GAP = float(cfg.get("GRID_GAP", "30") or 30)            # $ between layers 
 GRID_TP = float(cfg.get("GRID_TP", "6") or 6)                # $ basket TP from the average price (6 = 60 pips)
 GRID_LOTS = [float(x) for x in (cfg.get("GRID_LOTS", "0.01,0.02,0.04,0.08,0.16,0.32,0.64,1.28") or "0.01").split(",")]
 GRID_EMA = int(cfg.get("GRID_EMA", "50") or 50)              # 1H EMA for the trend direction
+GRID_CUT_LAYERS = int(cfg.get("GRID_CUT_LAYERS", "5") or 5)  # close the basket on a 1H trend flip once it has this many layers
+GRID_HARD_STOP = cfg.get("GRID_HARD_STOP", "no").lower() in ("yes", "y", "true", "1")   # far stop on the orders
 MAGIC_G = 151228                         # Setup G (grid) trades
 MAGIC = 151226                           # Setup A trades
 MAGIC_B = 151227                         # Setup B trades
@@ -330,8 +332,8 @@ def manage_grid():
         worst = grid_worst_loss()
         if acc.balance < worst:
             if not g.get("warned_balance"):
-                say(f"Not starting a basket: balance {acc.balance:,.0f} is below the worst-case basket loss "
-                    f"{worst:,.0f}. Use a bigger demo balance or smaller GRID_LOTS.")
+                say(f"Not starting a basket: balance {acc.balance:,.0f} is below the full-basket risk "
+                    f"{worst:,.0f} (8 layers + one more gap). Use a bigger demo balance or smaller GRID_LOTS.")
                 g["warned_balance"] = True
                 save_grid_state(g)
             return
@@ -341,15 +343,16 @@ def manage_grid():
         sell = side == "SELL"
         price = tick.bid if sell else tick.ask
         n = len(GRID_LOTS)
-        stop = price + GRID_GAP * n if sell else price - GRID_GAP * n
+        stop = (price + GRID_GAP * n if sell else price - GRID_GAP * n) if GRID_HARD_STOP else 0.0
         tp = price - GRID_TP if sell else price + GRID_TP
         r = grid_send(sell, GRID_LOTS[0], stop, tp, "GG L1")
         g = {"open": True, "side": side, "first": r.price, "stop": stop, "layers": 1,
              "started": int(time.time())}
         save_grid_state(g)
+        stop_txt = f"hard stop {stop:.2f}" if GRID_HARD_STOP else "no hard stop"
         say(f"Basket started: <b>{side}</b> L1 {GRID_LOTS[0]} @ {r.price:.2f}\n"
-            f"TP {tp:.2f} · next layer {'+' if sell else '-'}{GRID_GAP:g} · hard stop {stop:.2f}\n"
-            f"<i>Worst case if all {n} layers fill and the stop hits: -{grid_worst_loss():,.0f}</i>")
+            f"TP {tp:.2f} · next layer {'+' if sell else '-'}{GRID_GAP:g} · {stop_txt}\n"
+            f"Closes on a 1H trend flip once it has {GRID_CUT_LAYERS}+ layers")
         return
 
     # basket open: add a layer if price moved one gap against the last layer
@@ -358,12 +361,27 @@ def manage_grid():
         first = pos[0].price_open
         g = {"open": True, "side": "SELL" if sell else "BUY", "first": first, "layers": len(pos),
              "stop": pos[0].sl, "started": int(getattr(pos[0], "time", time.time()))}
+    # trend-flip cut: basket deep enough and the 1H trend turned against it -> close everything
+    if len(pos) >= GRID_CUT_LAYERS:
+        tr = grid_trend()
+        if tr is not None and tr != ("SELL" if sell else "BUY"):
+            floating = sum(getattr(p, "profit", 0) + getattr(p, "swap", 0) for p in pos)
+            for p in pos:
+                close_price = tick.ask if sell else tick.bid
+                mt5.order_send(dict(action=mt5.TRADE_ACTION_DEAL, symbol=SYMBOL, volume=p.volume,
+                                    type=mt5.ORDER_TYPE_BUY if sell else mt5.ORDER_TYPE_SELL, position=p.ticket,
+                                    price=close_price, deviation=50, magic=MAGIC_G, comment="GG trendcut",
+                                    type_time=mt5.ORDER_TIME_GTC))
+            say(f"⚠️ 1H trend flipped to {tr} with {len(pos)} layers open → closing the whole basket "
+                f"(about {floating:+,.2f})")
+            save_grid_state(g)
+            return
     last = pos[-1].price_open
     price = tick.ask if sell else tick.bid
     nxt = last + GRID_GAP if sell else last - GRID_GAP
     if len(pos) < len(GRID_LOTS) and ((sell and price >= nxt) or (not sell and price <= nxt)):
         k = len(pos)
-        grid_send(sell, GRID_LOTS[k], g["stop"], pos[0].tp, f"GG L{k + 1}")
+        grid_send(sell, GRID_LOTS[k], g.get("stop") or 0.0, pos[0].tp, f"GG L{k + 1}")
         pos = sorted([p for p in (mt5.positions_get(symbol=SYMBOL) or []) if p.magic == MAGIC_G],
                      key=lambda p: (getattr(p, "time_msc", 0), p.ticket))
         vol = sum(p.volume for p in pos)
@@ -372,11 +390,13 @@ def manage_grid():
         info = mt5.symbol_info(SYMBOL)
         for p in pos:                                           # same basket TP on every layer
             mt5.order_send(dict(action=mt5.TRADE_ACTION_SLTP, symbol=SYMBOL, position=p.ticket,
-                                sl=round(g["stop"], info.digits), tp=round(tp, info.digits)))
+                                sl=round(g.get("stop") or 0.0, info.digits), tp=round(tp, info.digits)))
         g["layers"] = len(pos)
         save_grid_state(g)
+        cut_txt = (f"⚠️ trend-flip cut now ACTIVE ({len(pos)} layers)" if len(pos) >= GRID_CUT_LAYERS
+                   else f"trend-flip cut from layer {GRID_CUT_LAYERS}")
         say(f"Layer {k + 1} added: {GRID_LOTS[k]} lot · {len(pos)}/{len(GRID_LOTS)} layers · {vol:.2f} lot total\n"
-            f"Average {avg:.2f} → new basket TP {tp:.2f} · hard stop {g['stop']:.2f}")
+            f"Average {avg:.2f} → new basket TP {tp:.2f} · {cut_txt}")
 
 
 # ---------- Telegram commands: /pnl /status /help ----------
@@ -521,7 +541,7 @@ def main():
     auto = (f"Auto-trading ON: 2 × {LOT} lot per signal (TP1 + TP2) · Setup A max {MAX_OPEN} open"
             f"{f' · martingale ×{MART_MULT:g} max {MART_STEPS} steps (demo only)' if MARTINGALE else ''}"
             f" · Setup B {'max ' + str(MAX_OPEN_B) + ' open' if SETUP_B_ON else 'OFF'}"
-            f" · Grid {'ON (demo only): gap ' + format(GRID_GAP, 'g') + ' · TP ' + format(GRID_TP, 'g') + ' · lots ' + '/'.join(format(x, 'g') for x in GRID_LOTS) if GRID_ON else 'OFF'}"
+            f" · Grid {'ON (demo only): gap ' + format(GRID_GAP, 'g') + ' · TP ' + format(GRID_TP, 'g') + ' · lots ' + '/'.join(format(x, 'g') for x in GRID_LOTS) + ' · trend cut from layer ' + str(GRID_CUT_LAYERS) + (' · hard stop' if GRID_HARD_STOP else ' · no hard stop') if GRID_ON else 'OFF'}"
             if AUTO_TRADE else "Auto-trading OFF (signals only)")
     if AUTO_TRADE and mode == "REAL" and not ALLOW_LIVE:
         auto = "Auto-trading BLOCKED: real account (demo only)"

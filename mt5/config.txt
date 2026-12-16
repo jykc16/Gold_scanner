@@ -23,15 +23,19 @@ MART_MULT=2
 MART_STEPS=2
 # Setup G: GRID (DEMO ONLY - refuses real accounts). One basket at a time in the 1H trend direction.
 # A new layer every GRID_GAP dollars against the last one (30 = 300 pips), lots per layer GRID_LOTS,
-# basket TP = average price + GRID_TP dollars (6 = 60 pips), hard stop one gap after the last layer.
-# Worst full basket with these settings (8 layers doubling): about -$15,100 on a standard account,
-# so the demo balance must be at least ~$20,000 (the bot won't start a basket if the balance is lower).
-# Safer option: GRID_LOTS=0.01,0.01,0.02,0.03,0.05 with GRID_TP=3 (worst basket about -$784).
+# basket TP = average price + GRID_TP dollars (6 = 60 pips).
+# Exit when wrong: once the basket has GRID_CUT_LAYERS layers (5), the bot closes it when the 1H trend flips.
+# GRID_HARD_STOP=yes also puts a far stop on every order (one gap after the last layer) that works
+# even when this PC is off; =no means NO stop at the broker (only the trend cut while the bot runs).
+# Full-basket risk with 8 layers doubling: about -$15,100 -> demo balance should be at least ~$20,000.
+# Safer option: GRID_LOTS=0.01,0.01,0.02,0.03,0.05 with GRID_TP=3.
 GRID=yes
 GRID_GAP=30
 GRID_TP=6
 GRID_LOTS=0.01,0.02,0.04,0.08,0.16,0.32,0.64,1.28
 GRID_EMA=50
+GRID_CUT_LAYERS=5
+GRID_HARD_STOP=no
 # Setup B (EMA pullback 5m scalp): yes/no, and max signals open at the same time
 SETUP_B=no
 MAX_OPEN_B=3

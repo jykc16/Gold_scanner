@@ -39,9 +39,10 @@ AUTO-TRADING (DEMO ONLY)
 - Martingale (Setup A, demo only): after a losing signal the next one uses 0.02, then 0.04 (max);
   back to 0.01 after a win. MARTINGALE=no in config.txt switches it off.
 - Grid (Setup G, demo only): one basket at a time in the 1H trend direction, a new layer every $30
-  (lots 0.01, 0.02, 0.04 ... 1.28), basket TP $6 from the average price, hard stop one gap after layer 8.
-  TP and stop are on every order at the broker. Worst full basket about -$15,100: needs a demo balance of
-  at least ~$20,000. GRID=no in config.txt switches it off.
+  (lots 0.01, 0.02, 0.04 ... 1.28), basket TP $6 from the average price (TP is on every order at the broker).
+  From layer 5 the bot closes the whole basket when the 1H trend flips. No far stop at the broker unless
+  GRID_HARD_STOP=yes - so keep this PC on while a basket is open. Demo balance at least ~$20,000.
+  GRID=no in config.txt switches it off.
 - Safety: it REFUSES to trade on a real account. Only change ALLOW_LIVE=yes after a long demo test.
 - The bot's trades are marked with comment "GoldScanner" (magic 151226). Your own manual trades are not touched.
 
