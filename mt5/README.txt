@@ -47,6 +47,8 @@ AUTO-TRADING (DEMO ONLY)
 
 TELEGRAM COMMANDS (send to your gold bot)
 - /pnl or /status: balance, equity, open P&L per setup (A / B / Grid), today's closed P&L
+- /history: today's closed trades (time, setup, side, lots, entry -> exit, profit) + totals per setup
+- /history 7: the last 7 days (any number up to 90)
 - /help: list of commands
 Only your own chat (TELEGRAM_CHAT_ID) gets answers. Replies come within ~10 seconds while the bot runs.
 

@@ -406,19 +406,85 @@ def pnl_report():
         lines.append(f"\n<b>{name}</b>: {len(ps)} trades {side} · {vol:.2f} lot · <b>{fl:+,.2f}</b>{extra}")
     if not pos:
         lines.append("\nNo bot trades open.")
-    # today's closed P&L (Malaysia day)
-    now = datetime.now()
-    start = now.replace(hour=0, minute=0, second=0, microsecond=0)
-    deals = [d for d in (mt5.history_deals_get(start, now + timedelta(minutes=1)) or []) if d.magic in NAMES]
-    if deals:
+    closed = closed_trades(1)
+    if closed:
         lines.append("\n📅 <b>Closed today</b>")
         for mg, name in NAMES.items():
-            ds = [d for d in deals if d.magic == mg]
-            if ds:
-                lines.append(f"{name}: <b>{sum(d.profit + d.swap + d.commission for d in ds):+,.2f}</b>")
-        lines.append(f"Total: <b>{sum(d.profit + d.swap + d.commission for d in deals):+,.2f}</b>")
+            cs = [c for c in closed if c["magic"] == mg]
+            if cs:
+                lines.append(f"{name}: <b>{sum(c['pnl'] for c in cs):+,.2f}</b> ({len(cs)} closed)")
+        lines.append(f"Total: <b>{sum(c['pnl'] for c in closed):+,.2f}</b>")
     else:
         lines.append("\n📅 No closed bot trades today yet.")
+    return "\n".join(lines)
+
+
+def closed_trades(days):
+    """Bot trades CLOSED in the last `days` Malaysia days (1 = today). Grid layers closed together = 1 basket."""
+    off = server_offset()
+    now_utc = datetime.now(timezone.utc)
+    deals = mt5.history_deals_get(datetime.now() - timedelta(days=days + 2), datetime.now() + timedelta(days=1)) or []
+    deals = [d for d in deals if d.magic in NAMES]
+    myt_today = (now_utc + timedelta(hours=8)).date()
+    first_day = myt_today - timedelta(days=days - 1)
+    to_myt = lambda d: datetime.fromtimestamp(d.time - off, tz=timezone.utc) + timedelta(hours=8)
+    opens = {d.position_id: d for d in deals if d.entry == 0}
+    pos = {}
+    for d in deals:
+        p = pos.setdefault(d.position_id, {"pnl": 0.0, "out": None})
+        p["pnl"] += d.profit + d.swap + d.commission
+        if d.entry in (1, 2, 3):
+            p["out"] = d
+    out = []
+    for pid, p in pos.items():
+        d = p["out"]
+        if d is None or to_myt(d).date() < first_day:
+            continue
+        o = opens.get(pid)
+        out.append(dict(magic=d.magic, time=to_myt(d), side="SELL" if d.type == 0 else "BUY",
+                        lots=d.volume, open=o.price if o else None, close=d.price, pnl=p["pnl"]))
+    # grid: layers that closed in the same minute = one basket
+    baskets = {}
+    rest = []
+    for c in out:
+        if c["magic"] == MAGIC_G:
+            k = c["time"].strftime("%Y%m%d%H%M")
+            b = baskets.setdefault(k, dict(magic=MAGIC_G, time=c["time"], side=c["side"], lots=0.0,
+                                           open=None, close=c["close"], pnl=0.0, layers=0))
+            b["lots"] += c["lots"]
+            b["pnl"] += c["pnl"]
+            b["layers"] += 1
+        else:
+            rest.append(c)
+    return sorted(rest + list(baskets.values()), key=lambda c: c["time"])
+
+
+def history_report(days):
+    cs = closed_trades(days)
+    title = "today" if days == 1 else f"last {days} days"
+    if not cs:
+        return f"📜 <b>History ({title})</b>\nNo closed bot trades."
+    lines = [f"📜 <b>History ({title})</b>"]
+    short = {MAGIC: "A", MAGIC_B: "B", MAGIC_G: "Grid"}
+    shown = cs[-25:]
+    if len(cs) > 25:
+        lines.append(f"<i>(showing the last 25 of {len(cs)})</i>")
+    for c in shown:
+        icon = "✅" if c["pnl"] > 0 else ("➖" if abs(c["pnl"]) < 0.5 else "❌")
+        if c["magic"] == MAGIC_G:
+            what = f"Grid basket {c['side']} · {c['layers']} layer(s) · {c['lots']:.2f} lot · closed {c['close']:.2f}"
+        else:
+            what = (f"{short[c['magic']]} {c['side']} {c['lots']:.2f} · "
+                    f"{c['open']:.2f} → {c['close']:.2f}" if c["open"] else f"{short[c['magic']]} {c['side']} {c['lots']:.2f}")
+        lines.append(f"{icon} {c['time']:%d %b %H:%M} · {what} · <b>{c['pnl']:+,.2f}</b>")
+    lines.append("")
+    for mg, name in NAMES.items():
+        g = [c for c in cs if c["magic"] == mg]
+        if g:
+            w = sum(1 for c in g if c["pnl"] > 0.5)
+            l = sum(1 for c in g if c["pnl"] < -0.5)
+            lines.append(f"<b>{name}</b>: {len(g)} closed · {w} win · {l} loss · <b>{sum(c['pnl'] for c in g):+,.2f}</b>")
+    lines.append(f"<b>Total: {sum(c['pnl'] for c in cs):+,.2f}</b>")
     return "\n".join(lines)
 
 
@@ -434,11 +500,17 @@ def check_commands():
         msg = u.get("message") or {}
         if str(msg.get("chat", {}).get("id")) != str(cfg["TELEGRAM_CHAT_ID"]):
             continue
-        text = (msg.get("text") or "").strip().lower().split("@")[0]
-        if text in ("/pnl", "/status", "pnl", "status"):
+        text = (msg.get("text") or "").strip().lower()
+        parts = text.split()
+        cmd = parts[0].split("@")[0] if parts else ""
+        if cmd in ("/pnl", "/status", "pnl", "status"):
             _send_text(f"{TAG} · {pnl_report()}")
-        elif text in ("/help", "/start", "help"):
-            _send_text(f"{TAG} · Commands:\n/pnl or /status: balance, open P&amp;L per setup, today's closed P&amp;L\n/help: this list")
+        elif cmd in ("/history", "history"):
+            days = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 1
+            _send_text(f"{TAG} · {history_report(max(1, min(days, 90)))}")
+        elif cmd in ("/help", "/start", "help"):
+            _send_text(f"{TAG} · Commands:\n/pnl: balance, open P&amp;L per setup, today's closed P&amp;L\n"
+                       f"/history: today's closed trades\n/history 7: last 7 days (any number up to 90)\n/help: this list")
 
 
 def main():
@@ -454,7 +526,7 @@ def main():
     if AUTO_TRADE and mode == "REAL" and not ALLOW_LIVE:
         auto = "Auto-trading BLOCKED: real account (demo only)"
     _send_text(f"{TAG} · ✅ <b>Gold bot (MT5) started</b> on this PC · {SYMBOL} · {mode}\n{auto}\n"
-               f"Send /pnl anytime to see your P&amp;L.")
+               f"Send /pnl or /history anytime (/help for all commands).")
     print(auto)
     try:                                           # ignore commands sent while the bot was off
         r = scanner.requests.get(f"https://api.telegram.org/bot{cfg['TELEGRAM_BOT_TOKEN']}/getUpdates",
