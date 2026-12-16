@@ -63,6 +63,7 @@ NEWS_URL = "https://nfs.faireconomy.media/ff_calendar_thisweek.json"   # Forex F
 NEWS_CURRENCIES = ("USD",)   # high-impact news for these currencies pauses the bot
 NEWS_MINUTES = 30            # no new signals/trades from 30 min before to 30 min after
 ON_SIGNAL = None         # optional hook (MT5 auto-trading): called with each NEW signal
+LAST_STATE = {}          # the state of the current check (used by the MT5 martingale)
 
 
 # ---------------- Data ----------------
@@ -700,6 +701,8 @@ def handle_signal(sig, state, now, m15, m5):
 
 
 def run(state):
+    global LAST_STATE
+    LAST_STATE = state
     bars5 = fetch_fresh()
     now = datetime.now(timezone.utc)
     if os.environ.get("DUMP_DATA") == "true":

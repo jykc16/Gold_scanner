@@ -39,6 +39,9 @@ MAX_OPEN = int(cfg.get("MAX_OPEN", "3") or 3)          # Setup A: max signals op
 MAX_OPEN_B = int(cfg.get("MAX_OPEN_B", "3") or 3)      # Setup B: max signals open
 SETUP_B_ON = cfg.get("SETUP_B", "no").lower() in ("yes", "y", "true", "1")
 ALLOW_LIVE = cfg.get("ALLOW_LIVE", "no").lower() in ("yes", "y", "true", "1")
+MARTINGALE = cfg.get("MARTINGALE", "no").lower() in ("yes", "y", "true", "1")
+MART_MULT = float(cfg.get("MART_MULT", "2") or 2)
+MART_STEPS = int(cfg.get("MART_STEPS", "2") or 2)
 MAGIC = 151226                           # Setup A trades
 MAGIC_B = 151227                         # Setup B trades
 MAGICS = (MAGIC, MAGIC_B)
@@ -129,6 +132,20 @@ def send_order(sell, volume, price, sl, tp, comment, filling, magic=MAGIC):
     return mt5.order_send(request)
 
 
+def martingale_step():
+    """Consecutive Setup A losses (SL before TP1) among the latest CLOSED signals, capped at MART_STEPS."""
+    log = [e for e in scanner.LAST_STATE.get("log", []) if e.get("setup", "A") == "A" and "result" in e]
+    streak = 0
+    for e in reversed(log):
+        r = e["result"]
+        if "SL" in r and "TP" not in r:
+            streak += 1
+        elif "TP" in r:
+            break
+        # 'expired' without TP: neutral, keep looking back
+    return min(streak, MART_STEPS)
+
+
 def place_trade(sig):
     """Split trade for a new signal: trade A closes at TP1, trade B runs to TP2.
     When A hits TP1, manage_breakeven() moves B's SL to its entry."""
@@ -161,8 +178,17 @@ def place_trade(sig):
        (not sell and not (price - sl > min_dist and tp1 - price > min_dist)):
         return say(f"Skipped: price {price:.2f} already too close to/past SL {sl:.2f} or TP1 {tp1:.2f}.")
 
+    lot, mart_txt = LOT, ""
+    if setup == "A" and MARTINGALE:
+        if acc.trade_mode == mt5.ACCOUNT_TRADE_MODE_DEMO:
+            k = martingale_step()
+            lot = LOT * (MART_MULT ** k)
+            mart_txt = (f"\nMartingale step {k}/{MART_STEPS}: " +
+                        (f"{k} loss(es) in a row → lot ×{MART_MULT ** k:g}" if k else "last signal won → base lot"))
+        else:
+            mart_txt = "\nMartingale is demo-only → base lot on this real account"
     step = info.volume_step or 0.01
-    volume = max(info.volume_min, round(round(LOT / step) * step, 2))
+    volume = max(info.volume_min, round(round(lot / step) * step, 2))
     filling = mt5.ORDER_FILLING_FOK if info.filling_mode & 1 else (
         mt5.ORDER_FILLING_IOC if info.filling_mode & 2 else mt5.ORDER_FILLING_RETURN)
     sid = f"G{setup}{int(time.time()) % 100000}"
@@ -178,7 +204,7 @@ def place_trade(sig):
         mode = "DEMO" if acc.trade_mode == mt5.ACCOUNT_TRADE_MODE_DEMO else "REAL"
         lines = "\n".join(f"{lab}: ticket {r.order} @ {r.price:.2f} → TP {tp1 if lab == 'TP1' else tp2:.2f}" for lab, r in done)
         say(f"<b>Opened {'SELL' if sell else 'BUY'} 2 × {volume} lot</b> · SL {sl:.2f}\n{lines}\n"
-            f"When TP1 hits, I move the TP2 trade's SL to entry.\nSetup {setup} signals open: {n_open + 1}/{limit} · {mode}")
+            f"When TP1 hits, I move the TP2 trade's SL to entry.\nSetup {setup} signals open: {n_open + 1}/{limit} · {mode}{mart_txt}")
 
 
 def manage_breakeven():
@@ -220,6 +246,7 @@ def main():
     acc = mt5.account_info()
     mode = "DEMO" if acc and acc.trade_mode == mt5.ACCOUNT_TRADE_MODE_DEMO else "REAL"
     auto = (f"Auto-trading ON: 2 × {LOT} lot per signal (TP1 + TP2) · Setup A max {MAX_OPEN} open"
+            f"{f' · martingale ×{MART_MULT:g} max {MART_STEPS} steps (demo only)' if MARTINGALE else ''}"
             f" · Setup B {'max ' + str(MAX_OPEN_B) + ' open' if SETUP_B_ON else 'OFF'}"
             if AUTO_TRADE else "Auto-trading OFF (signals only)")
     if AUTO_TRADE and mode == "REAL" and not ALLOW_LIVE:

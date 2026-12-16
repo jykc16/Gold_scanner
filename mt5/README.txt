@@ -36,6 +36,8 @@ AUTO-TRADING (DEMO ONLY)
   or if price has already moved past SL/TP1.
 - Two setups run together: Setup A (1H line + R1/R2 or S1/S2) and Setup B (EMA 9/21 + RSI pullback, 5m scalp).
   Each message says which setup it is. SETUP_B=no in config.txt turns Setup B off.
+- Martingale (Setup A, demo only): after a losing signal the next one uses 0.02, then 0.04 (max);
+  back to 0.01 after a win. MARTINGALE=no in config.txt switches it off.
 - Safety: it REFUSES to trade on a real account. Only change ALLOW_LIVE=yes after a long demo test.
 - The bot's trades are marked with comment "GoldScanner" (magic 151226). Your own manual trades are not touched.
 

@@ -16,6 +16,11 @@ AUTO_TRADE=yes
 LOT=0.01
 # Setup A (1H line): max signals open at the same time (each signal = 2 trades)
 MAX_OPEN=3
+# Martingale for Setup A (DEMO ONLY): after a losing signal (SL before TP1) the next signal
+# uses LOT x 2, then x 4 (max 2 steps = 0.04); back to LOT after a win
+MARTINGALE=yes
+MART_MULT=2
+MART_STEPS=2
 # Setup B (EMA pullback 5m scalp): yes/no, and max signals open at the same time
 SETUP_B=no
 MAX_OPEN_B=3
