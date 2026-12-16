@@ -50,7 +50,7 @@ EMA_LEN = 50
 HIGHER_TOL = 0.0         # R2 <= R1 (lower high) / S2 >= S1 (higher low)
 ARRIVAL_TOL = 2.0        # 1H candle "arrives" at the line when it gets within $2 of it
 # ---- Setup B: EMA 9/21 + RSI 14 pullback on 5m (scalping) ----
-SETUP_B = True
+SETUP_B = False          # Setup B (EMA pullback scalp) switched off 16 Dec 2026 - set True to turn back on
 B_EMA_FAST, B_EMA_SLOW, B_RSI = 9, 21, 14
 B_TOUCH_TOL = 0.5        # $: candle low (BUY) / high (SELL) must reach within $0.5 of EMA21
 B_MIN_WICK = 0.30        # rejection wick >= 30% of the candle
