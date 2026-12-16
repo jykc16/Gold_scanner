@@ -45,6 +45,11 @@ AUTO-TRADING (DEMO ONLY)
 - Safety: it REFUSES to trade on a real account. Only change ALLOW_LIVE=yes after a long demo test.
 - The bot's trades are marked with comment "GoldScanner" (magic 151226). Your own manual trades are not touched.
 
+TELEGRAM COMMANDS (send to your gold bot)
+- /pnl or /status: balance, equity, open P&L per setup (A / B / Grid), today's closed P&L
+- /help: list of commands
+Only your own chat (TELEGRAM_CHAT_ID) gets answers. Replies come within ~10 seconds while the bot runs.
+
 DAILY USE
 - Open MT5 (logged in), then double-click start.bat.
 - You get "Gold bot (MT5) started ... DEMO / Auto-trading ON" on Telegram.

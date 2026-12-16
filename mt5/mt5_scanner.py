@@ -7,7 +7,7 @@ import os
 import sys
 import time
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 os.chdir(HERE)
@@ -379,6 +379,68 @@ def manage_grid():
             f"Average {avg:.2f} → new basket TP {tp:.2f} · hard stop {g['stop']:.2f}")
 
 
+# ---------- Telegram commands: /pnl /status /help ----------
+_tg = {"offset": None}
+NAMES = {MAGIC: "Setup A · 1H line", MAGIC_B: "Setup B · EMA scalp", MAGIC_G: "Grid"}
+
+
+def pnl_report():
+    acc = mt5.account_info()
+    if acc is None:
+        return "MT5 not connected."
+    pos = [p for p in (mt5.positions_get(symbol=SYMBOL) or []) if p.magic in NAMES]
+    lines = [f"💰 <b>Account</b> ({'DEMO' if acc.trade_mode == mt5.ACCOUNT_TRADE_MODE_DEMO else 'REAL'})",
+             f"Balance: {acc.balance:,.2f} · Equity: {acc.equity:,.2f}",
+             f"Open P&amp;L: <b>{acc.equity - acc.balance:+,.2f}</b> · Free margin: {acc.margin_free:,.2f}"]
+    for mg, name in NAMES.items():
+        ps = [p for p in pos if p.magic == mg]
+        if not ps:
+            continue
+        fl = sum(p.profit + p.swap for p in ps)
+        vol = sum(p.volume for p in ps)
+        side = "BUY" if ps[0].type == mt5.POSITION_TYPE_BUY else "SELL"
+        extra = ""
+        if mg == MAGIC_G:
+            avg = sum(p.price_open * p.volume for p in ps) / vol
+            extra = f" · {len(ps)}/{len(GRID_LOTS)} layers · avg {avg:.2f} · TP {ps[0].tp:.2f} · stop {ps[0].sl:.2f}"
+        lines.append(f"\n<b>{name}</b>: {len(ps)} trades {side} · {vol:.2f} lot · <b>{fl:+,.2f}</b>{extra}")
+    if not pos:
+        lines.append("\nNo bot trades open.")
+    # today's closed P&L (Malaysia day)
+    now = datetime.now()
+    start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    deals = [d for d in (mt5.history_deals_get(start, now + timedelta(minutes=1)) or []) if d.magic in NAMES]
+    if deals:
+        lines.append("\n📅 <b>Closed today</b>")
+        for mg, name in NAMES.items():
+            ds = [d for d in deals if d.magic == mg]
+            if ds:
+                lines.append(f"{name}: <b>{sum(d.profit + d.swap + d.commission for d in ds):+,.2f}</b>")
+        lines.append(f"Total: <b>{sum(d.profit + d.swap + d.commission for d in deals):+,.2f}</b>")
+    else:
+        lines.append("\n📅 No closed bot trades today yet.")
+    return "\n".join(lines)
+
+
+def check_commands():
+    """Answer /pnl, /status, /help sent from YOUR chat (other chats are ignored)."""
+    params = {"timeout": 0}
+    if _tg["offset"] is not None:
+        params["offset"] = _tg["offset"]
+    r = scanner.requests.get(f"https://api.telegram.org/bot{cfg['TELEGRAM_BOT_TOKEN']}/getUpdates",
+                             params=params, timeout=20).json()
+    for u in r.get("result", []):
+        _tg["offset"] = u["update_id"] + 1
+        msg = u.get("message") or {}
+        if str(msg.get("chat", {}).get("id")) != str(cfg["TELEGRAM_CHAT_ID"]):
+            continue
+        text = (msg.get("text") or "").strip().lower().split("@")[0]
+        if text in ("/pnl", "/status", "pnl", "status"):
+            _send_text(f"{TAG} · {pnl_report()}")
+        elif text in ("/help", "/start", "help"):
+            _send_text(f"{TAG} · Commands:\n/pnl or /status: balance, open P&amp;L per setup, today's closed P&amp;L\n/help: this list")
+
+
 def main():
     connect()
     print("Gold scanner (MT5) running. Checks 5s after every 5m candle closes. Close this window to stop.")
@@ -391,8 +453,16 @@ def main():
             if AUTO_TRADE else "Auto-trading OFF (signals only)")
     if AUTO_TRADE and mode == "REAL" and not ALLOW_LIVE:
         auto = "Auto-trading BLOCKED: real account (demo only)"
-    _send_text(f"{TAG} · ✅ <b>Gold bot (MT5) started</b> on this PC · {SYMBOL} · {mode}\n{auto}")
+    _send_text(f"{TAG} · ✅ <b>Gold bot (MT5) started</b> on this PC · {SYMBOL} · {mode}\n{auto}\n"
+               f"Send /pnl anytime to see your P&amp;L.")
     print(auto)
+    try:                                           # ignore commands sent while the bot was off
+        r = scanner.requests.get(f"https://api.telegram.org/bot{cfg['TELEGRAM_BOT_TOKEN']}/getUpdates",
+                                 params={"offset": -1, "timeout": 0}, timeout=20).json()
+        if r.get("result"):
+            _tg["offset"] = r["result"][-1]["update_id"] + 1
+    except Exception:
+        pass
     first = True
     while True:
         if not first:
@@ -407,6 +477,10 @@ def main():
                         manage_grid()
                     except Exception as e:
                         print("grid error:", repr(e))
+                try:
+                    check_commands()
+                except Exception as e:
+                    print("telegram command error:", repr(e))
                 time.sleep(max(1, min(10, nxt - time.time())))
         first = False
         try:
