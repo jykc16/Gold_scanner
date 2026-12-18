@@ -73,6 +73,34 @@ def connect():
     print(f"Connected to MT5: {mt5.account_info().server if mt5.account_info() else '?'} · {SYMBOL}")
 
 
+_conn = {"lost": None, "alerted": False}
+
+
+def ensure_connected():
+    """Check MT5 every 10s. If MT5 closed or logged out, try to reconnect and tell Telegram."""
+    ok = mt5.terminal_info() is not None and mt5.account_info() is not None
+    if not ok:
+        try:
+            mt5.shutdown()
+            connect()
+            ok = mt5.account_info() is not None
+        except Exception as e:
+            print("reconnect failed:", repr(e))
+    if ok:
+        if _conn["alerted"]:
+            mins = int((time.time() - _conn["lost"]) / 60)
+            _send_text(f"{TAG} · ✅ MT5 reconnected (was down about {mins} min). Grid is managed again.")
+        _conn["lost"], _conn["alerted"] = None, False
+        return True
+    if _conn["lost"] is None:
+        _conn["lost"] = time.time()
+    if not _conn["alerted"] and time.time() - _conn["lost"] > 60:
+        _send_text(f"{TAG} · ⚠️ MT5 not connected. Open MetaTrader 5 on the PC and log in to the demo account. "
+                   f"Open grid trades are NOT being managed until it reconnects (their TP is still at the broker).")
+        _conn["alerted"] = True
+    return False
+
+
 _offset = {"sec": None}
 
 
@@ -437,8 +465,11 @@ NAMES = {MAGIC: "Setup A · 1H line", MAGIC_B: "Setup B · EMA scalp", MAGIC_G: 
 
 def pnl_report():
     acc = mt5.account_info()
+    if acc is None and ensure_connected():
+        acc = mt5.account_info()
     if acc is None:
-        return "MT5 not connected."
+        return ("⚠️ MT5 not connected. Open MetaTrader 5 on the PC and log in to the demo account "
+                "(File → Login to Trade Account). The bot reconnects by itself within 10 seconds.")
     pos = [p for p in (mt5.positions_get(symbol=SYMBOL) or []) if p.magic in NAMES]
     lines = [f"💰 <b>Account</b> ({'DEMO' if acc.trade_mode == mt5.ACCOUNT_TRADE_MODE_DEMO else 'REAL'})"
              + (f" · {'🟢 inside' if in_trading_hours() else '⏸ outside'} trading hours {TRADE_HOURS}" if TRADE_HOURS else ""),
@@ -594,7 +625,12 @@ def main():
         if not first:
             nxt = (int(time.time()) // 300 + 1) * 300 + 5
             while time.time() < nxt:                  # every 10s: breakeven after TP1 + grid basket
-                if AUTO_TRADE:
+                try:
+                    connected = ensure_connected()
+                except Exception as e:
+                    connected = False
+                    print("connection check error:", repr(e))
+                if AUTO_TRADE and connected:
                     try:
                         manage_breakeven()
                     except Exception as e:
@@ -610,9 +646,9 @@ def main():
                 time.sleep(max(1, min(10, nxt - time.time())))
         first = False
         try:
-            if mt5.terminal_info() is None:
-                mt5.shutdown()
-                connect()
+            if not ensure_connected():
+                time.sleep(10)
+                continue
             print(datetime.now().strftime("%d %b %H:%M:%S"), end=" · ")
             scanner.main()
         except SystemExit:
