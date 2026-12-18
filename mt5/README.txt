@@ -46,6 +46,10 @@ AUTO-TRADING (DEMO ONLY)
 - Safety: it REFUSES to trade on a real account. Only change ALLOW_LIVE=yes after a long demo test.
 - The bot's trades are marked with comment "GoldScanner" (magic 151226). Your own manual trades are not touched.
 
+TRADING HOURS
+- TRADE_HOURS=12:00-23:00 in config.txt (Malaysia time): no new trades or grid baskets outside these hours.
+  Open trades/baskets keep being managed. Leave empty for all day.
+
 TELEGRAM COMMANDS (send to your gold bot)
 - /pnl or /status: balance, equity, open P&L per setup (A / B / Grid), today's closed P&L
 - /history: today's closed trades (time, setup, side, lots, entry -> exit, profit) + totals per setup

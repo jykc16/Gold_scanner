@@ -10,6 +10,11 @@ SYMBOL=XAUUSD_h
 # Label at the start of each message, so you can tell it apart from the GitHub bot
 TAG=🖥 MT5
 
+# Trading hours (Malaysia time): new trades / new grid baskets only inside these hours.
+# Open trades and baskets are still managed outside them (TP, layers, trend cut). Empty = all day.
+# Overnight also works, e.g. 20:00-02:00
+TRADE_HOURS=12:00-23:00
+
 # Auto-trading: yes = the bot opens trades by itself (DEMO account only), no = signals only
 AUTO_TRADE=yes
 # Each signal opens 2 trades of this lot: one closes at TP1, the other runs to TP2

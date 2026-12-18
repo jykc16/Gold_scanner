@@ -50,6 +50,7 @@ GRID_EMA = int(cfg.get("GRID_EMA", "50") or 50)              # 1H EMA for the tr
 GRID_CUT_LAYERS = int(cfg.get("GRID_CUT_LAYERS", "5") or 5)  # close the basket on a 1H trend flip once it has this many layers
 GRID_HARD_STOP = cfg.get("GRID_HARD_STOP", "no").lower() in ("yes", "y", "true", "1")   # far stop on the orders
 MAGIC_G = 151228                         # Setup G (grid) trades
+TRADE_HOURS = (cfg.get("TRADE_HOURS", "") or "").strip()     # e.g. 12:00-23:00 (Malaysia time); empty = all day
 MAGIC = 151226                           # Setup A trades
 MAGIC_B = 151227                         # Setup B trades
 MAGICS = (MAGIC, MAGIC_B)               # grid trades (MAGIC_G) are managed separately
@@ -140,6 +141,21 @@ def send_order(sell, volume, price, sl, tp, comment, filling, magic=MAGIC):
     return mt5.order_send(request)
 
 
+def in_trading_hours():
+    """True if now (Malaysia time, UTC+8) is inside TRADE_HOURS (e.g. 12:00-23:00; overnight like 20:00-02:00 works)."""
+    if not TRADE_HOURS or "-" not in TRADE_HOURS:
+        return True
+    try:
+        a, b = [x.strip() for x in TRADE_HOURS.split("-", 1)]
+        to_min = lambda s: int(s.split(":")[0]) * 60 + (int(s.split(":")[1]) if ":" in s else 0)
+        start, end = to_min(a), to_min(b)
+    except Exception:
+        return True
+    now = datetime.now(timezone.utc) + timedelta(hours=8)
+    t = now.hour * 60 + now.minute
+    return start <= t < end if start <= end else (t >= start or t < end)
+
+
 def martingale_step():
     """Consecutive Setup A losses (SL before TP1) among the latest CLOSED signals, capped at MART_STEPS."""
     log = [e for e in scanner.LAST_STATE.get("log", []) if e.get("setup", "A") == "A" and "result" in e]
@@ -171,6 +187,8 @@ def place_trade(sig):
     setup = sig.get("setup", "A")
     magic, limit = (MAGIC, MAX_OPEN) if setup == "A" else (MAGIC_B, MAX_OPEN_B)
     say = lambda t: _send_text(f"{TAG} · 🤖 [Setup {setup}] {t}")
+    if not in_trading_hours():
+        return say(f"Signal outside trading hours ({TRADE_HOURS} MYT) → not traded.")
     n_open = open_signals(magic)
     if n_open >= limit:
         return say(f"Skipped: already {n_open} Setup {setup} signals open (max {limit}).")
@@ -326,6 +344,8 @@ def manage_grid():
         save_grid_state(g)
 
     if not pos:
+        if not in_trading_hours():
+            return                                              # no new basket outside TRADE_HOURS
         blocked = scanner.news_block(datetime.now(timezone.utc))
         if blocked:
             return                                              # no new basket around big news
@@ -418,7 +438,8 @@ def pnl_report():
     if acc is None:
         return "MT5 not connected."
     pos = [p for p in (mt5.positions_get(symbol=SYMBOL) or []) if p.magic in NAMES]
-    lines = [f"💰 <b>Account</b> ({'DEMO' if acc.trade_mode == mt5.ACCOUNT_TRADE_MODE_DEMO else 'REAL'})",
+    lines = [f"💰 <b>Account</b> ({'DEMO' if acc.trade_mode == mt5.ACCOUNT_TRADE_MODE_DEMO else 'REAL'})"
+             + (f" · {'🟢 inside' if in_trading_hours() else '⏸ outside'} trading hours {TRADE_HOURS}" if TRADE_HOURS else ""),
              f"Balance: {acc.balance:,.2f} · Equity: {acc.equity:,.2f}",
              f"Open P&amp;L: <b>{acc.equity - acc.balance:+,.2f}</b> · Free margin: {acc.margin_free:,.2f}"]
     for mg, name in NAMES.items():
@@ -554,7 +575,8 @@ def main():
             if AUTO_TRADE else "Auto-trading OFF (signals only)")
     if AUTO_TRADE and mode == "REAL" and not ALLOW_LIVE:
         auto = "Auto-trading BLOCKED: real account (demo only)"
-    _send_text(f"{TAG} · ✅ <b>Gold bot (MT5) started</b> on this PC · {SYMBOL} · {mode}\n{auto}\n"
+    hours = f"Trading hours: {TRADE_HOURS} MYT (open trades are managed all day)" if TRADE_HOURS else "Trading hours: all day"
+    _send_text(f"{TAG} · ✅ <b>Gold bot (MT5) started</b> on this PC · {SYMBOL} · {mode}\n{auto}\n{hours}\n"
                f"Send /pnl or /history anytime (/help for all commands).")
     print(auto)
     try:                                           # ignore commands sent while the bot was off
