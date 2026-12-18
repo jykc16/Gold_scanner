@@ -65,6 +65,8 @@ def connect():
     if cfg.get("MT5_LOGIN"):
         kwargs = dict(login=int(cfg["MT5_LOGIN"]), password=cfg.get("MT5_PASSWORD", ""),
                       server=cfg.get("MT5_SERVER", ""))
+    if cfg.get("MT5_PATH"):                       # which MT5 app to use, if the PC has more than one
+        kwargs["path"] = cfg["MT5_PATH"]
     if not mt5.initialize(**kwargs):
         raise RuntimeError(f"Could not connect to MT5: {mt5.last_error()} (is MetaTrader 5 open and logged in?)")
     if not mt5.symbol_select(SYMBOL, True):
@@ -468,7 +470,7 @@ def pnl_report():
     if acc is None and ensure_connected():
         acc = mt5.account_info()
     if acc is None:
-        return ("⚠️ MT5 not connected. Open MetaTrader 5 on the PC and log in to the demo account "
+        return (f"⚠️ MT5 not connected ({mt5.last_error()}). Open MetaTrader 5 on the PC and log in to the demo account "
                 "(File → Login to Trade Account). The bot reconnects by itself within 10 seconds.")
     pos = [p for p in (mt5.positions_get(symbol=SYMBOL) or []) if p.magic in NAMES]
     lines = [f"💰 <b>Account</b> ({'DEMO' if acc.trade_mode == mt5.ACCOUNT_TRADE_MODE_DEMO else 'REAL'})"

@@ -52,3 +52,6 @@ ALLOW_LIVE=no
 MT5_LOGIN=
 MT5_PASSWORD=
 MT5_SERVER=
+# Only if the PC has more than one MT5 app: full path to the right one, e.g.
+# MT5_PATH=C:\Program Files\MetaTrader 5\terminal64.exe
+MT5_PATH=
