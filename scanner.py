@@ -49,6 +49,8 @@ REVERSAL_ONLY = True     # only trades AGAINST the 1H trend (EMA50): SELL after 
 EMA_LEN = 50
 HIGHER_TOL = 0.0         # R2 <= R1 (lower high) / S2 >= S1 (higher low)
 ARRIVAL_TOL = 2.0        # 1H candle "arrives" at the line when it gets within $2 of it
+SETUP_A = False          # Setup A (1H line + R1/R2, S1/S2) switched off 18 Dec 2026 - set True to turn back on
+
 # ---- Setup B: EMA 9/21 + RSI 14 pullback on 5m (scalping) ----
 SETUP_B = False          # Setup B (EMA pullback scalp) switched off 16 Dec 2026 - set True to turn back on
 B_EMA_FAST, B_EMA_SLOW, B_RSI = 9, 21, 14
@@ -718,7 +720,7 @@ def run(state):
     print("1H lines now: resistance=%s support=%s" % h1_levels(h1c))
     follow_trade(m5, state)                    # follow open trades on 5m candles (both setups)
 
-    sig_a = scan(bars15)
+    sig_a = scan(bars15) if SETUP_A else None
     if sig_a:
         sig_a["setup"] = "A"
         handle_signal(sig_a, state, now, m15, m5)

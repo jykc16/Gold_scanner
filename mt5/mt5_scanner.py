@@ -37,6 +37,7 @@ AUTO_TRADE = cfg.get("AUTO_TRADE", "no").lower() in ("yes", "y", "true", "1")
 LOT = float(cfg.get("LOT", "0.01") or 0.01)
 MAX_OPEN = int(cfg.get("MAX_OPEN", "3") or 3)          # Setup A: max signals open
 MAX_OPEN_B = int(cfg.get("MAX_OPEN_B", "3") or 3)      # Setup B: max signals open
+SETUP_A_ON = cfg.get("SETUP_A", "no").lower() in ("yes", "y", "true", "1")
 SETUP_B_ON = cfg.get("SETUP_B", "no").lower() in ("yes", "y", "true", "1")
 ALLOW_LIVE = cfg.get("ALLOW_LIVE", "no").lower() in ("yes", "y", "true", "1")
 MARTINGALE = cfg.get("MARTINGALE", "no").lower() in ("yes", "y", "true", "1")
@@ -111,6 +112,7 @@ def fetch_5m_mt5():
 
 # ---------- plug MT5 into the scanner ----------
 scanner.fetch_5m = fetch_5m_mt5
+scanner.SETUP_A = SETUP_A_ON
 scanner.SETUP_B = SETUP_B_ON
 scanner.B_MAX_OPEN = MAX_OPEN_B
 _send_text, _send_photo, _fmt = scanner.send_telegram, scanner.send_photo, scanner.format_msg
@@ -568,7 +570,8 @@ def main():
     print("Gold scanner (MT5) running. Checks 5s after every 5m candle closes. Close this window to stop.")
     acc = mt5.account_info()
     mode = "DEMO" if acc and acc.trade_mode == mt5.ACCOUNT_TRADE_MODE_DEMO else "REAL"
-    auto = (f"Auto-trading ON: 2 × {LOT} lot per signal (TP1 + TP2) · Setup A max {MAX_OPEN} open"
+    auto = (f"Auto-trading ON: 2 × {LOT} lot per signal (TP1 + TP2) · "
+            f"Setup A {'max ' + str(MAX_OPEN) + ' open' if SETUP_A_ON else 'OFF'}"
             f"{f' · martingale ×{MART_MULT:g} max {MART_STEPS} steps (demo only)' if MARTINGALE else ''}"
             f" · Setup B {'max ' + str(MAX_OPEN_B) + ' open' if SETUP_B_ON else 'OFF'}"
             f" · Grid {'ON (demo only): gap ' + format(GRID_GAP, 'g') + ' · TP ' + format(GRID_TP, 'g') + ' · lots ' + '/'.join(format(x, 'g') for x in GRID_LOTS) + ' · trend cut from layer ' + str(GRID_CUT_LAYERS) + (' · hard stop' if GRID_HARD_STOP else ' · no hard stop') if GRID_ON else 'OFF'}"

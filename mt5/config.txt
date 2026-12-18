@@ -19,7 +19,8 @@ TRADE_HOURS=12:00-23:00
 AUTO_TRADE=yes
 # Each signal opens 2 trades of this lot: one closes at TP1, the other runs to TP2
 LOT=0.01
-# Setup A (1H line): max signals open at the same time (each signal = 2 trades)
+# Setup A (1H line + R1/R2, S1/S2): yes/no, and max signals open at the same time (each = 2 trades)
+SETUP_A=no
 MAX_OPEN=3
 # Martingale for Setup A (DEMO ONLY): after a losing signal (SL before TP1) the next signal
 # uses LOT x 2, then x 4 (max 2 steps = 0.04); back to LOT after a win
