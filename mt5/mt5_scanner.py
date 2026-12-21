@@ -56,6 +56,22 @@ MAGIC = 151226                           # Setup A trades
 MAGIC_B = 151227                         # Setup B trades
 MAGICS = (MAGIC, MAGIC_B)               # grid trades (MAGIC_G) are managed separately
 
+# ---------- settings changed from Telegram (saved in settings.json, override config.txt) ----------
+SETTINGS_FILE = os.path.join(HERE, "settings.json")
+try:
+    _ov = json.load(open(SETTINGS_FILE, encoding="utf-8"))
+except Exception:
+    _ov = {}
+TRADE_HOURS = _ov.get("TRADE_HOURS", TRADE_HOURS)
+SETUP_A_ON = _ov.get("SETUP_A_ON", SETUP_A_ON)
+PAUSED = _ov.get("PAUSED", False)
+
+
+def save_settings():
+    json.dump({"TRADE_HOURS": TRADE_HOURS, "SETUP_A_ON": SETUP_A_ON, "PAUSED": PAUSED},
+              open(SETTINGS_FILE, "w", encoding="utf-8"))
+
+
 import MetaTrader5 as mt5   # noqa: E402
 import scanner              # noqa: E402  (same strategy file as the GitHub bot)
 
@@ -219,6 +235,8 @@ def place_trade(sig):
     setup = sig.get("setup", "A")
     magic, limit = (MAGIC, MAX_OPEN) if setup == "A" else (MAGIC_B, MAX_OPEN_B)
     say = lambda t: _send_text(f"{TAG} · 🤖 [Setup {setup}] {t}")
+    if PAUSED:
+        return say("Bot is paused (/resume to start again) → not traded.")
     if not in_trading_hours():
         return say(f"Signal outside trading hours ({TRADE_HOURS} MYT) → not traded.")
     n_open = open_signals(magic)
@@ -376,8 +394,8 @@ def manage_grid():
         save_grid_state(g)
 
     if not pos:
-        if not in_trading_hours():
-            return                                              # no new basket outside TRADE_HOURS
+        if PAUSED or not in_trading_hours():
+            return                                              # no new basket when paused / outside TRADE_HOURS
         blocked = scanner.news_block(datetime.now(timezone.utc))
         if blocked:
             return                                              # no new basket around big news
@@ -573,6 +591,52 @@ def history_report(days):
     return "\n".join(lines)
 
 
+def settings_text():
+    return (f"⚙️ <b>Settings</b>\n"
+            f"Status: {'⏸ PAUSED (/resume)' if PAUSED else '▶️ running'}\n"
+            f"Trading hours: {TRADE_HOURS + ' MYT' if TRADE_HOURS else 'all day (24h)'}\n"
+            f"Grid: {'ON' if GRID_ON else 'OFF'} · gap {GRID_GAP:g} · TP {GRID_TP:g} · {len(GRID_LOTS)} layers · cut from layer {GRID_CUT_LAYERS}\n"
+            f"Setup A: {'ON' if SETUP_A_ON else 'OFF'}")
+
+
+def set_paused(v):
+    global PAUSED
+    PAUSED = v
+    save_settings()
+
+
+def cmd_hours(arg):
+    global TRADE_HOURS
+    arg = arg.strip().lower()
+    if arg in ("24", "24h", "all", "allday", "off", "0"):
+        TRADE_HOURS = ""
+    elif "-" in arg:
+        try:
+            a, b = [x.strip() for x in arg.split("-", 1)]
+            fix = lambda t: (f"{int(t.split(':')[0]):02d}:{int(t.split(':')[1]):02d}" if ":" in t else f"{int(t):02d}:00")
+            a, b = fix(a), fix(b)
+            if not (0 <= int(a[:2]) <= 24 and 0 <= int(b[:2]) <= 24 and int(a[3:]) < 60 and int(b[3:]) < 60):
+                raise ValueError
+            TRADE_HOURS = f"{a}-{b}"
+        except Exception:
+            return "❌ Format: /hours 12:00-23:00 or /hours 24"
+    else:
+        return f"Trading hours now: {TRADE_HOURS + ' MYT' if TRADE_HOURS else 'all day'}.\nChange: /hours 12:00-23:00 or /hours 24"
+    save_settings()
+    return f"✅ Trading hours set to <b>{TRADE_HOURS + ' MYT' if TRADE_HOURS else 'all day (24h)'}</b>. Open trades are always managed."
+
+
+def cmd_setup_a(arg):
+    global SETUP_A_ON
+    arg = arg.strip().lower()
+    if arg not in ("on", "off"):
+        return f"Setup A is {'ON' if SETUP_A_ON else 'OFF'}. Change: /setupa on or /setupa off"
+    SETUP_A_ON = arg == "on"
+    scanner.SETUP_A = SETUP_A_ON
+    save_settings()
+    return f"✅ Setup A <b>{'ON' if SETUP_A_ON else 'OFF'}</b>." + (" Open Setup A trades are still managed." if not SETUP_A_ON else "")
+
+
 def check_commands():
     """Answer /pnl, /status, /help sent from YOUR chat (other chats are ignored)."""
     params = {"timeout": 0}
@@ -593,9 +657,26 @@ def check_commands():
         elif cmd in ("/history", "history"):
             days = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 1
             _send_text(f"{TAG} · {history_report(max(1, min(days, 90)))}")
+        elif cmd in ("/hours", "hours"):
+            _send_text(f"{TAG} · {cmd_hours(parts[1] if len(parts) > 1 else '')}")
+        elif cmd in ("/pause", "pause"):
+            set_paused(True)
+            _send_text(f"{TAG} · ⏸ <b>Paused.</b> No new trades or grid baskets. "
+                       f"Open trades are still managed (layers, TP). Send /resume to start again.")
+        elif cmd in ("/resume", "resume"):
+            set_paused(False)
+            _send_text(f"{TAG} · ▶️ <b>Resumed.</b> New trades and baskets allowed again.")
+        elif cmd in ("/setupa", "setupa"):
+            _send_text(f"{TAG} · {cmd_setup_a(parts[1] if len(parts) > 1 else '')}")
+        elif cmd in ("/settings", "settings"):
+            _send_text(f"{TAG} · {settings_text()}")
         elif cmd in ("/help", "/start", "help"):
             _send_text(f"{TAG} · Commands:\n/pnl: balance, open P&amp;L per setup, today's closed P&amp;L\n"
-                       f"/history: today's closed trades\n/history 7: last 7 days (any number up to 90)\n/help: this list")
+                       f"/history: today's closed trades\n/history 7: last 7 days (any number up to 90)\n"
+                       f"/settings: current settings\n"
+                       f"/hours 24: trade all day\n/hours 12:00-23:00: trade only these hours (MYT)\n"
+                       f"/pause: stop new trades (open ones still managed)\n/resume: start again\n"
+                       f"/setupa on or /setupa off: Setup A on/off\n/help: this list")
 
 
 def main():
@@ -612,6 +693,8 @@ def main():
     if AUTO_TRADE and mode == "REAL" and not ALLOW_LIVE:
         auto = "Auto-trading BLOCKED: real account (demo only)"
     hours = f"Trading hours: {TRADE_HOURS} MYT (open trades are managed all day)" if TRADE_HOURS else "Trading hours: all day"
+    if PAUSED:
+        hours += "\n⏸ PAUSED from Telegram: no new trades. Send /resume to start again."
     _send_text(f"{TAG} · ✅ <b>Gold bot (MT5) started</b> on this PC · {SYMBOL} · {mode}\n{auto}\n{hours}\n"
                f"Send /pnl or /history anytime (/help for all commands).")
     print(auto)
