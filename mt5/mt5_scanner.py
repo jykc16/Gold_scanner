@@ -161,7 +161,24 @@ scanner.fetch_5m = fetch_5m_mt5
 scanner.SETUP_A = SETUP_A_ON
 scanner.SETUP_B = SETUP_B_ON
 scanner.B_MAX_OPEN = MAX_OPEN_B
-_send_text, _send_photo, _fmt = scanner.send_telegram, scanner.send_photo, scanner.format_msg
+_raw_text, _raw_photo, _fmt = scanner.send_telegram, scanner.send_photo, scanner.format_msg
+
+
+def _safe(fn, label):
+    """Telegram can be slow or the internet can drop: retry 3 times, never crash the bot."""
+    def wrapper(*a, **k):
+        for i in range(3):
+            try:
+                return fn(*a, **k)
+            except Exception as e:
+                print(f"Telegram {label} failed (try {i + 1}/3):", repr(e)[:120])
+                time.sleep(5)
+        print(f"Telegram {label} skipped - bot keeps running.")
+    return wrapper
+
+
+_send_text = _safe(_raw_text, "message")
+_send_photo = _safe(_raw_photo, "photo")
 scanner.send_telegram = lambda text: _send_text(f"{TAG} · {text}")
 scanner.send_photo = lambda path, caption: _send_photo(path, f"{TAG} · {caption}")
 _fmt_b = scanner.format_msg_b
