@@ -38,6 +38,8 @@ MART_STEPS=2
 GRID=yes
 GRID_GAP=30
 GRID_TP=6
+# Smart TP: TP = bigger of GRID_TP and this x average 1H candle size (ATR). 0 = off
+GRID_TP_ATR=0.4
 GRID_LOTS=0.01,0.02,0.04,0.08,0.16,0.32,0.64,1.28
 GRID_EMA=50
 GRID_CUT_LAYERS=8

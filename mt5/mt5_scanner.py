@@ -46,6 +46,7 @@ MART_STEPS = int(cfg.get("MART_STEPS", "2") or 2)
 GRID_ON = cfg.get("GRID", "no").lower() in ("yes", "y", "true", "1")
 GRID_GAP = float(cfg.get("GRID_GAP", "30") or 30)            # $ between layers (30 = 300 pips)
 GRID_TP = float(cfg.get("GRID_TP", "6") or 6)                # $ basket TP from the average price (6 = 60 pips)
+GRID_TP_ATR = float(cfg.get("GRID_TP_ATR", "0") or 0)        # smart TP: max(GRID_TP, this x 1H ATR14); 0 = off
 GRID_LOTS = [float(x) for x in (cfg.get("GRID_LOTS", "0.01,0.02,0.04,0.08,0.16,0.32,0.64,1.28") or "0.01").split(",")]
 GRID_EMA = int(cfg.get("GRID_EMA", "50") or 50)              # 1H EMA for the trend direction
 GRID_CUT_LAYERS = int(cfg.get("GRID_CUT_LAYERS", "5") or 5)  # close the basket on a 1H trend flip once it has this many layers
@@ -366,6 +367,30 @@ def grid_trend():
     return "BUY" if float(rates[-1]["close"]) > e else "SELL"
 
 
+def grid_atr():
+    """Average size of recent 1H candles (ATR 14) from MT5's own H1 data."""
+    rates = mt5.copy_rates_from_pos(SYMBOL, mt5.TIMEFRAME_H1, 1, 200)
+    if rates is None or len(rates) < 20:
+        return None
+    a, prev = None, None
+    for r in rates:
+        h, l, c = float(r["high"]), float(r["low"]), float(r["close"])
+        tr = h - l if prev is None else max(h, prev) - min(l, prev)
+        a = tr if a is None else a + (tr - a) / 14
+        prev = c
+    return a
+
+
+def grid_tp_distance():
+    """Basket TP distance for a NEW basket: GRID_TP, or bigger when gold moves fast (smart TP)."""
+    if GRID_TP_ATR <= 0:
+        return GRID_TP, None
+    a = grid_atr()
+    if a is None:
+        return GRID_TP, None
+    return max(GRID_TP, GRID_TP_ATR * a), a
+
+
 def grid_send(sell, volume, sl, tp, comment):
     info = mt5.symbol_info(SYMBOL)
     tick = mt5.symbol_info_tick(SYMBOL)
@@ -431,14 +456,16 @@ def manage_grid():
         price = tick.bid if sell else tick.ask
         n = len(GRID_LOTS)
         stop = (price + GRID_GAP * n if sell else price - GRID_GAP * n) if GRID_HARD_STOP else 0.0
-        tp = price - GRID_TP if sell else price + GRID_TP
+        tpd, atr_now = grid_tp_distance()
+        tp = price - tpd if sell else price + tpd
         r = grid_send(sell, GRID_LOTS[0], stop, tp, "GG L1")
         g = {"open": True, "side": side, "first": r.price, "stop": stop, "layers": 1,
-             "started": int(time.time())}
+             "started": int(time.time()), "tp_dist": tpd}
         save_grid_state(g)
         stop_txt = f"hard stop {stop:.2f}" if GRID_HARD_STOP else "no hard stop"
+        tp_txt = (f" (smart TP ${tpd:.2f}, 1H ATR {atr_now:.1f})" if atr_now is not None else "")
         say(f"Basket started: <b>{side}</b> L1 {GRID_LOTS[0]} @ {r.price:.2f}\n"
-            f"TP {tp:.2f} · next layer {'+' if sell else '-'}{GRID_GAP:g} · {stop_txt}\n"
+            f"TP {tp:.2f}{tp_txt} · next layer {'+' if sell else '-'}{GRID_GAP:g} · {stop_txt}\n"
             f"Closes on a 1H trend flip once it has {GRID_CUT_LAYERS}+ layers")
         return
 
@@ -448,6 +475,13 @@ def manage_grid():
         first = pos[0].price_open
         g = {"open": True, "side": "SELL" if sell else "BUY", "first": first, "layers": len(pos),
              "stop": pos[0].sl, "started": int(getattr(pos[0], "time", time.time()))}
+        try:                                                    # keep the TP distance the basket already has
+            v = sum(p.volume for p in pos)
+            av = sum(p.price_open * p.volume for p in pos) / v
+            if pos[0].tp:
+                g["tp_dist"] = max(GRID_TP, abs(pos[0].tp - av))
+        except Exception:
+            pass
     # hard stop switched off -> remove any stop left on open grid trades (e.g. from an older version)
     if not GRID_HARD_STOP and any(p.sl for p in pos):
         for p in pos:
@@ -481,7 +515,8 @@ def manage_grid():
                      key=lambda p: (getattr(p, "time_msc", 0), p.ticket))
         vol = sum(p.volume for p in pos)
         avg = sum(p.price_open * p.volume for p in pos) / vol
-        tp = avg - GRID_TP if sell else avg + GRID_TP
+        tpd = g.get("tp_dist") or GRID_TP
+        tp = avg - tpd if sell else avg + tpd
         info = mt5.symbol_info(SYMBOL)
         for p in pos:                                           # same basket TP on every layer
             mt5.order_send(dict(action=mt5.TRADE_ACTION_SLTP, symbol=SYMBOL, position=p.ticket,
@@ -612,7 +647,7 @@ def settings_text():
     return (f"⚙️ <b>Settings</b>\n"
             f"Status: {'⏸ PAUSED (/resume)' if PAUSED else '▶️ running'}\n"
             f"Trading hours: {TRADE_HOURS + ' MYT' if TRADE_HOURS else 'all day (24h)'}\n"
-            f"Grid: {'ON' if GRID_ON else 'OFF'} · gap {GRID_GAP:g} · TP {GRID_TP:g} · {len(GRID_LOTS)} layers · cut from layer {GRID_CUT_LAYERS}\n"
+            f"Grid: {'ON' if GRID_ON else 'OFF'} · gap {GRID_GAP:g} · TP {GRID_TP:g}{f' (smart: {GRID_TP_ATR:g}×ATR)' if GRID_TP_ATR > 0 else ''} · {len(GRID_LOTS)} layers · cut from layer {GRID_CUT_LAYERS}\n"
             f"Setup A: {'ON' if SETUP_A_ON else 'OFF'}")
 
 
@@ -705,7 +740,7 @@ def main():
             f"Setup A {'max ' + str(MAX_OPEN) + ' open' if SETUP_A_ON else 'OFF'}"
             f"{f' · martingale ×{MART_MULT:g} max {MART_STEPS} steps (demo only)' if MARTINGALE else ''}"
             f" · Setup B {'max ' + str(MAX_OPEN_B) + ' open' if SETUP_B_ON else 'OFF'}"
-            f" · Grid {'ON (demo only): gap ' + format(GRID_GAP, 'g') + ' · TP ' + format(GRID_TP, 'g') + ' · lots ' + '/'.join(format(x, 'g') for x in GRID_LOTS) + ' · trend cut from layer ' + str(GRID_CUT_LAYERS) + (' · hard stop' if GRID_HARD_STOP else ' · no hard stop') if GRID_ON else 'OFF'}"
+            f" · Grid {'ON (demo only): gap ' + format(GRID_GAP, 'g') + ' · TP ' + format(GRID_TP, 'g') + (' (smart ' + format(GRID_TP_ATR, 'g') + '×ATR)' if GRID_TP_ATR > 0 else '') + ' · lots ' + '/'.join(format(x, 'g') for x in GRID_LOTS) + ' · trend cut from layer ' + str(GRID_CUT_LAYERS) + (' · hard stop' if GRID_HARD_STOP else ' · no hard stop') if GRID_ON else 'OFF'}"
             if AUTO_TRADE else "Auto-trading OFF (signals only)")
     if AUTO_TRADE and mode == "REAL" and not ALLOW_LIVE:
         auto = "Auto-trading BLOCKED: real account (demo only)"
