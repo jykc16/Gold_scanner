@@ -40,6 +40,8 @@ MAX_OPEN_B = int(cfg.get("MAX_OPEN_B", "3") or 3)      # Setup B: max signals op
 SETUP_A_ON = cfg.get("SETUP_A", "no").lower() in ("yes", "y", "true", "1")
 SETUP_B_ON = cfg.get("SETUP_B", "no").lower() in ("yes", "y", "true", "1")
 ALLOW_LIVE = cfg.get("ALLOW_LIVE", "no").lower() in ("yes", "y", "true", "1")
+GRID_ALLOW_REAL = cfg.get("GRID_ALLOW_REAL", "no").lower() in ("yes", "y", "true", "1")   # e.g. a cent account
+GRID_BALANCE_GUARD = cfg.get("GRID_BALANCE_GUARD", "yes").lower() in ("yes", "y", "true", "1")
 MARTINGALE = cfg.get("MARTINGALE", "no").lower() in ("yes", "y", "true", "1")
 MART_MULT = float(cfg.get("MART_MULT", "2") or 2)
 MART_STEPS = int(cfg.get("MART_STEPS", "2") or 2)
@@ -413,8 +415,8 @@ def manage_grid():
     if not (AUTO_TRADE and GRID_ON):
         return
     acc = mt5.account_info()
-    if acc is None or acc.trade_mode != mt5.ACCOUNT_TRADE_MODE_DEMO:
-        return                                                  # grid is DEMO ONLY
+    if acc is None or (acc.trade_mode != mt5.ACCOUNT_TRADE_MODE_DEMO and not GRID_ALLOW_REAL):
+        return                                                  # grid is DEMO ONLY unless GRID_ALLOW_REAL=yes
     term = mt5.terminal_info()
     if term is not None and not term.trade_allowed:
         return
@@ -442,7 +444,7 @@ def manage_grid():
         if blocked:
             return                                              # no new basket around big news
         worst = grid_worst_loss()
-        if acc.balance < worst:
+        if GRID_BALANCE_GUARD and acc.balance < worst:
             if not g.get("warned_balance"):
                 say(f"Not starting a basket: balance {acc.balance:,.0f} is below the full-basket risk "
                     f"{worst:,.0f} (8 layers + one more gap). Use a bigger demo balance or smaller GRID_LOTS.")
@@ -740,10 +742,14 @@ def main():
             f"Setup A {'max ' + str(MAX_OPEN) + ' open' if SETUP_A_ON else 'OFF'}"
             f"{f' · martingale ×{MART_MULT:g} max {MART_STEPS} steps (demo only)' if MARTINGALE else ''}"
             f" · Setup B {'max ' + str(MAX_OPEN_B) + ' open' if SETUP_B_ON else 'OFF'}"
-            f" · Grid {'ON (demo only): gap ' + format(GRID_GAP, 'g') + ' · TP ' + format(GRID_TP, 'g') + (' (smart ' + format(GRID_TP_ATR, 'g') + '×ATR)' if GRID_TP_ATR > 0 else '') + ' · lots ' + '/'.join(format(x, 'g') for x in GRID_LOTS) + ' · trend cut from layer ' + str(GRID_CUT_LAYERS) + (' · hard stop' if GRID_HARD_STOP else ' · no hard stop') if GRID_ON else 'OFF'}"
+            f" · Grid {'ON (' + ('REAL ALLOWED' if GRID_ALLOW_REAL else 'demo only') + '): gap ' + format(GRID_GAP, 'g') + ' · TP ' + format(GRID_TP, 'g') + (' (smart ' + format(GRID_TP_ATR, 'g') + '×ATR)' if GRID_TP_ATR > 0 else '') + ' · lots ' + '/'.join(format(x, 'g') for x in GRID_LOTS) + ' · trend cut from layer ' + str(GRID_CUT_LAYERS) + (' · hard stop' if GRID_HARD_STOP else ' · no hard stop') if GRID_ON else 'OFF'}"
             if AUTO_TRADE else "Auto-trading OFF (signals only)")
     if AUTO_TRADE and mode == "REAL" and not ALLOW_LIVE:
-        auto = "Auto-trading BLOCKED: real account (demo only)"
+        auto = ("Setup A/B BLOCKED on real account · Grid ON (GRID_ALLOW_REAL=yes)" if (GRID_ON and GRID_ALLOW_REAL)
+                else "Auto-trading BLOCKED: real account (demo only)")
+    if AUTO_TRADE and GRID_ON and not GRID_BALANCE_GUARD and acc:
+        auto += (f"\n⚠️ Balance guard OFF: worst full basket about {grid_worst_loss():,.0f} vs balance "
+                 f"{acc.balance:,.0f} - one strong trend can wipe the account.")
     hours = f"Trading hours: {TRADE_HOURS} MYT (open trades are managed all day)" if TRADE_HOURS else "Trading hours: all day"
     if PAUSED:
         hours += "\n⏸ PAUSED from Telegram: no new trades. Send /resume to start again."

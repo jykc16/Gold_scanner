@@ -13,7 +13,7 @@ TAG=🖥 MT5
 # Trading hours (Malaysia time): new trades / new grid baskets only inside these hours.
 # Open trades and baskets are still managed outside them (TP, layers, trend cut). Empty = all day.
 # Overnight also works, e.g. 20:00-02:00
-TRADE_HOURS=12:00-23:00
+TRADE_HOURS=
 
 # Auto-trading: yes = the bot opens trades by itself (DEMO account only), no = signals only
 AUTO_TRADE=yes
@@ -40,10 +40,14 @@ GRID_GAP=30
 GRID_TP=6
 # Smart TP: TP = bigger of GRID_TP and this x average 1H candle size (ATR). 0 = off
 GRID_TP_ATR=0.4
-GRID_LOTS=0.01,0.02,0.04,0.08,0.16,0.32,0.64,1.28
+GRID_LOTS=0.03,0.06,0.12,0.24,0.48,0.96,1.92
 GRID_EMA=50
-GRID_CUT_LAYERS=8
+GRID_CUT_LAYERS=7
 GRID_HARD_STOP=no
+# Run the grid on a REAL account (e.g. a cent account). Default no = demo only.
+GRID_ALLOW_REAL=no
+# yes = refuse to start a basket when balance < worst full-basket loss. no = high-risk mode.
+GRID_BALANCE_GUARD=no
 # Setup B (EMA pullback 5m scalp): yes/no, and max signals open at the same time
 SETUP_B=no
 MAX_OPEN_B=3
